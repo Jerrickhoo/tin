@@ -16,6 +16,7 @@ import { sumCentavos } from '../../lib/financial'
 import { formatPHP } from '../../lib/money'
 import { useReview } from '../analytics/useReview'
 
+const itemCount = (n: number) => n + (n === 1 ? ' item' : ' items')
 const button = 'min-h-11 rounded-xl border border-line px-3 py-2 text-sm'
 export function Calendar() {
   const { data, now, error, retry, limited } = useReview()
@@ -36,6 +37,13 @@ export function Calendar() {
   const visible = items.filter(
     (i) => i.kind !== 'expected' && i.month === month && (!day || i.day === day),
   )
+  const byDay = new Map<string, CalendarItem[]>()
+  for (const item of items) {
+    if (!item.day || item.month !== month) continue
+    const group = byDay.get(item.day) ?? []
+    group.push(item)
+    byDay.set(item.day, group)
+  }
   const expected = items.filter((i) => i.month === month && i.kind === 'expected')
   const overdue = items.filter((i) => i.status.startsWith('Overdue') && i.month !== month)
   const rows =
@@ -53,9 +61,6 @@ export function Calendar() {
           Upcoming
         </Link>
       </div>
-      <p className="text-sm text-ink-soft">
-        Manila dates. Actual movements and due items are separate. Browsing never records a payment.
-      </p>
       <div className="flex flex-wrap items-center gap-2">
         <button
           className={button}
@@ -111,14 +116,25 @@ export function Calendar() {
                 {d}
               </span>
             ))}
-            {monthGrid(month, weekStart).map((date, index) =>
-              date ? (
+            {monthGrid(month, weekStart).map((date, index) => {
+              if (!date) return <span key={`blank-${index}`} />
+              const group = byDay.get(date) ?? []
+              const due = group.some((i) => i.kind === 'scheduled' && i.amount > 0)
+              const activity = group.some((i) => i.kind === 'actual' || i.amount === 0)
+              return (
                 <button
                   key={date}
                   className="min-h-12 min-w-0 rounded-lg border border-line px-0.5 text-xs aria-pressed:border-accent aria-pressed:bg-accent/15"
                   aria-pressed={date === day}
-                  aria-label={`${date}, ${items.filter((i) => i.day === date).length} items`}
-                  onClick={() => setParams({ month, day: date })}
+                  aria-label={`${date}, ${itemCount(group.length)}${due ? ', payment due' : ''}`}
+                  onClick={() => {
+                    setParams({ month, day: date })
+                    requestAnimationFrame(() =>
+                      document
+                        .getElementById('agenda-totals')
+                        ?.scrollIntoView?.({ block: 'nearest' }),
+                    )
+                  }}
                   onKeyDown={(e) => {
                     const shift = (
                       { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 } as Record<
@@ -136,27 +152,36 @@ export function Calendar() {
                   id={`calendar-${date}`}
                 >
                   <span>{Number(date.slice(8))}</span>
-                  {items.some((i) => i.day === date) && (
-                    <span className="block text-[0.6rem]">
-                      {items.filter((i) => i.day === date).length} items
-                    </span>
-                  )}
+                  <span className="mt-1 flex h-1.5 justify-center gap-1" aria-hidden>
+                    {activity && <span className="size-1.5 rounded-full bg-accent" />}
+                    {due && <span className="size-1.5 rounded-full border border-ink" />}
+                  </span>
                 </button>
-              ) : (
-                <span key={`blank-${index}`} />
-              ),
-            )}
+              )
+            })}
+          </div>
+          <div className="flex justify-center gap-5 text-xs text-ink-soft" aria-hidden>
+            <span className="flex items-center gap-2">
+              <span className="size-1.5 rounded-full bg-accent" />
+              Activity
+            </span>
+            <span className="flex items-center gap-2">
+              <span className="size-1.5 rounded-full border border-ink" />
+              Payment due
+            </span>
           </div>
           <section className="card space-y-3 p-4" aria-label="Agenda">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-semibold">{day ?? monthLabel(month)} · agenda</h2>
+              <h2 className="font-semibold">
+                {day ? day + ' · ' + itemCount(visible.length) : monthLabel(month) + ' · agenda'}
+              </h2>
               {day && (
                 <button className={button} onClick={() => setParams({ month }, { replace: true })}>
                   Close day
                 </button>
               )}
             </div>
-            <p className="text-sm">
+            <p id="agenda-totals" aria-live="polite" className="scroll-mb-24 text-sm">
               Actual gross spending {formatPHP(summary.spendingCentavos)} · Returned{' '}
               {formatPHP(summary.returnedCentavos)} · Net spending{' '}
               {formatPHP(summary.netSpendingCentavos)} · Income {formatPHP(summary.incomeCentavos)}

@@ -2,6 +2,10 @@ import { THEME_KEY } from './local-keys'
 
 export const THEME_PRESETS = [
   { id: 'amber', name: 'Amber', description: 'Warm gold on near-black' },
+  { id: 'sea-glass', name: 'Sea Glass', description: 'Deep teal and seafoam' },
+  { id: 'iris', name: 'Iris', description: 'Midnight blue and periwinkle' },
+  { id: 'port', name: 'Port', description: 'Dark wine and champagne' },
+  { id: 'citron', name: 'Citron', description: 'Charcoal and electric lime' },
   { id: 'plum', name: 'Pixel Plum', description: 'The original cozy purple' },
   { id: 'ocean', name: 'Ocean', description: 'Cool blues, clear skies' },
   { id: 'forest', name: 'Forest', description: 'A little evergreen calm' },

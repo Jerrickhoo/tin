@@ -195,7 +195,9 @@ export function AddSheet({
   )
   // The pad is for thumbs. On a keyboard device the number row beats it, and
   // `readAmountInputMode` must not be able to strand a laptop on a tap-pad.
-  const padOpen = coarse && amountMode === 'keypad'
+  const [folded, setFolded] = useState(false)
+  const usePad = coarse && amountMode === 'keypad'
+  const padOpen = usePad && !(mode === 'expense' && folded)
 
   const amountRef = useRef<HTMLInputElement>(null)
   const pendingCaret = useRef<number | null>(null)
@@ -232,6 +234,7 @@ export function AddSheet({
   }
 
   function chooseAmountMode(next: AmountInputMode) {
+    setFolded(false)
     setAmountMode(next)
     writeAmountInputMode(next)
     // Focusing on the way to the keyboard is what makes the toggle one tap
@@ -623,6 +626,72 @@ export function AddSheet({
     setToId(fromId)
   }
 
+  const entryDetails = (
+    <div className="mt-4 flex flex-col gap-2">
+      <label className="text-xs text-ink-mute">
+        <input
+          placeholder="Note (optional)"
+          aria-label="Note"
+          value={note}
+          maxLength={500}
+          onChange={(e) => setNote(e.target.value)}
+          className="mt-1 w-full rounded-xl border border-line bg-base/60 px-3 py-2.5 text-sm text-ink outline-none focus:border-accent"
+        />
+      </label>
+      <label className="text-xs text-ink-mute">
+        Manila date
+        <input
+          aria-label="Manila date"
+          type="date"
+          value={when.slice(0, 10)}
+          aria-invalid={!whenOk}
+          aria-describedby={!whenOk ? 'entry-date-error' : undefined}
+          onChange={(e) => {
+            setDateTouched(true)
+            setWhen(
+              e.target.value
+                ? `${e.target.value}T${exactTime ? when.slice(11) || '12:00' : '12:00'}`
+                : '',
+            )
+          }}
+          className={`mt-1 w-full min-w-0 rounded-xl border bg-base/60 px-3 py-2.5 text-sm text-ink outline-none focus:border-accent ${whenOk ? 'border-line' : 'border-neg'}`}
+        />
+      </label>
+      <label className="text-xs">
+        <input
+          type="checkbox"
+          checked={exactTime}
+          onChange={(event) => {
+            setExactTime(event.target.checked)
+            if (!event.target.checked && dateTouched && when) setWhen(`${when.slice(0, 10)}T12:00`)
+          }}
+        />{' '}
+        Set time
+      </label>
+      {exactTime && (
+        <label className="text-xs text-ink-mute">
+          Date & time (Manila)
+          <input
+            aria-label="Date and time"
+            type="datetime-local"
+            value={when}
+            onChange={(event) => {
+              setDateTouched(true)
+              setWhen(event.target.value)
+            }}
+            className="mt-1 block w-full rounded-xl border border-line bg-base p-2"
+          />
+        </label>
+      )}
+      {dateTouched && !exactTime && <p className="text-xs text-ink-mute">Uses noon in Manila.</p>}
+      {!whenOk && (
+        <p id="entry-date-error" role="alert" className="text-sm text-neg">
+          Pick a date and time before saving.
+        </p>
+      )}
+    </div>
+  )
+
   return (
     <BottomSheet
       open={open}
@@ -630,7 +699,9 @@ export function AddSheet({
       label={`${mode[0].toUpperCase()}${mode.slice(1)} entry`}
       returnFocusTo={returnFocusTo}
     >
-      <div className="mb-5 flex gap-1 rounded-2xl border border-line/70 bg-base/60 p-1">
+      <div
+        className={`flex gap-1 rounded-2xl border border-line/70 bg-base/60 p-1 ${mode === 'expense' ? 'mb-2' : 'mb-5'}`}
+      >
         {(['expense', 'income', 'transfer'] as const).map((m) => (
           <button
             key={m}
@@ -677,7 +748,9 @@ export function AddSheet({
             // `type` stays text rather than number: a number input silently
             // discards what it cannot parse (so a half-typed "1." reads as ""),
             // fires no change for intermediate states, and adds spinners.
-            inputMode={padOpen ? 'none' : 'decimal'}
+            onFocus={() => setFolded(false)}
+            onClick={() => setFolded(false)}
+            inputMode={usePad ? 'none' : 'decimal'}
             enterKeyHint="done"
             autoComplete="off"
             autoFocus
@@ -695,6 +768,7 @@ export function AddSheet({
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
+                if (amountOk) setFolded(true)
                 amountRef.current?.blur()
               }
             }}
@@ -722,6 +796,21 @@ export function AddSheet({
         <p className="mt-2 text-center text-sm text-neg">Up to two decimals, more than zero.</p>
       )}
 
+      {mode === 'expense' && (
+        <div className="mt-2">
+          <MoneyTypePicker
+            value={moneyType}
+            required
+            onChange={(value) => {
+              setMoneyType(value)
+              if (amountOk) {
+                setFolded(true)
+                amountRef.current?.blur()
+              }
+            }}
+          />
+        </div>
+      )}
       {/* Touch only, and ONE block on purpose.
           The row is outside the `padOpen` branch, so the escape hatch cannot be
           rendered away: whatever can show the pad also shows the way off it.
@@ -738,13 +827,16 @@ export function AddSheet({
           hardware keyboard has a `+` on it. */}
       {coarse && (
         <>
-          <div className="mt-3 flex items-center justify-between gap-2">
+          <div className="mt-1 flex items-center justify-between gap-1">
             <button
               type="button"
               // Not stealing focus is what keeps the caret — and, in keyboard
               // mode, the keyboard itself — where they were.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onKeypadKey('+')}
+              onClick={() => {
+                setFolded(false)
+                onKeypadKey('+')
+              }}
               aria-label="Add another amount to this one"
               className="press min-h-9 rounded-lg border border-line bg-base/40 px-3 py-1.5 text-sm font-semibold text-ink-soft"
             >
@@ -752,11 +844,22 @@ export function AddSheet({
             </button>
             <button
               type="button"
-              onClick={() => chooseAmountMode(padOpen ? 'keyboard' : 'keypad')}
+              onClick={() => chooseAmountMode(usePad ? 'keyboard' : 'keypad')}
               className="press min-h-9 rounded-lg border border-line px-3 py-1.5 text-xs text-ink-mute"
             >
-              {padOpen ? 'Use keyboard' : 'Use keypad'}
+              {usePad ? 'Use keyboard' : 'Use keypad'}
             </button>
+            {mode === 'expense' && usePad && (
+              <button
+                type="button"
+                disabled={padOpen && !amountOk}
+                aria-expanded={padOpen}
+                onClick={() => setFolded(padOpen)}
+                className="min-h-11 px-1 text-sm font-semibold text-accent disabled:text-ink-mute"
+              >
+                {padOpen ? 'Done' : 'Edit amount'}
+              </button>
+            )}
           </div>
           {padOpen && (
             <Keypad onKey={onKeypadKey} onClear={() => commitAmount({ value: '', caret: 0 })} />
@@ -779,7 +882,10 @@ export function AddSheet({
               // so the next digit typed at the end of it has nowhere to go —
               // which is precisely how these chips used to hand you an amount
               // you could only clear and retype.
-              onClick={() => setAmount(centavosToAmountText(centavos))}
+              onClick={() => {
+                setAmount(centavosToAmountText(centavos))
+                setFolded(true)
+              }}
               className="press min-h-11 flex-1 rounded-xl border border-line bg-base/40 px-2 py-2 text-sm font-semibold tabular-nums text-ink-soft"
             >
               {formatPHP(centavos)}
@@ -788,72 +894,43 @@ export function AddSheet({
         </div>
       )}
 
-      <div className="mt-4 flex flex-col gap-2">
-        <label className="text-xs text-ink-mute">
-          <input
-            placeholder="Note (optional)"
-            aria-label="Note"
-            value={note}
-            maxLength={500}
-            onChange={(e) => setNote(e.target.value)}
-            className="mt-1 w-full rounded-xl border border-line bg-base/60 px-3 py-2.5 text-sm text-ink outline-none focus:border-accent"
-          />
-        </label>
-        <label className="text-xs text-ink-mute">
-          Manila date
-          <input
-            aria-label="Manila date"
-            type="date"
-            value={when.slice(0, 10)}
-            aria-invalid={!whenOk}
-            aria-describedby={!whenOk ? 'entry-date-error' : undefined}
-            onChange={(e) => {
-              setDateTouched(true)
-              setWhen(
-                e.target.value
-                  ? `${e.target.value}T${exactTime ? when.slice(11) || '12:00' : '12:00'}`
-                  : '',
-              )
+      {mode === 'expense' ? (
+        <details
+          className="mt-2 border-y border-line"
+          open={!!prefill?.occurredAt || !!prefill?.note}
+        >
+          <summary
+            className="min-h-11 truncate py-3 text-sm text-ink-soft"
+            onClick={() => {
+              if (amountOk) setFolded(true)
             }}
-            className={`mt-1 w-full min-w-0 rounded-xl border bg-base/60 px-3 py-2.5 text-sm text-ink outline-none focus:border-accent ${whenOk ? 'border-line' : 'border-neg'}`}
-          />
-        </label>
-        <label className="text-xs">
-          <input
-            type="checkbox"
-            checked={exactTime}
-            onChange={(event) => {
-              setExactTime(event.target.checked)
-              if (!event.target.checked && dateTouched && when)
-                setWhen(`${when.slice(0, 10)}T12:00`)
-            }}
-          />{' '}
-          Set time
-        </label>
-        {exactTime && (
-          <label className="text-xs text-ink-mute">
-            Date & time (Manila)
-            <input
-              aria-label="Date and time"
-              type="datetime-local"
-              value={when}
-              onChange={(event) => {
-                setDateTouched(true)
-                setWhen(event.target.value)
-              }}
-              className="mt-1 block w-full rounded-xl border border-line bg-base p-2"
-            />
-          </label>
-        )}
-        {dateTouched && !exactTime && <p className="text-xs text-ink-mute">Uses noon in Manila.</p>}
-        {!whenOk && (
-          <p id="entry-date-error" role="alert" className="text-sm text-neg">
-            Pick a date and time before saving.
-          </p>
-        )}
-      </div>
+          >
+            {note.trim() || 'Note'} · {when ? when.slice(0, 10) : 'Choose date'}
+          </summary>
+          <div className="pb-3">
+            {entryDetails}
+            {/* Recent notes remain shortcuts before the category-tap save. */}
+            {note.trim() === '' && amountOk && noteChips.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Recent notes">
+                {noteChips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setNote(chip)}
+                    className="press min-h-9 rounded-xl border border-line bg-base/40 px-2.5 py-1.5 text-sm text-ink-soft"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
+      ) : (
+        entryDetails
+      )}
 
-      {!(mode === 'transfer' && transferPurpose === 'accounts') && (
+      {mode !== 'expense' && !(mode === 'transfer' && transferPurpose === 'accounts') && (
         <div className="mt-4 border-t border-line/70 pt-3">
           <MoneyTypePicker
             value={moneyType}
@@ -876,21 +953,9 @@ export function AddSheet({
       )}
 
       {mode === 'expense' && (
-        <div className="mt-5">
-          {/* Recent notes remain shortcuts before the category-tap save. */}
-          {note.trim() === '' && amountOk && noteChips.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Recent notes">
-              {noteChips.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => setNote(chip)}
-                  className="press min-h-9 rounded-xl border border-line bg-base/40 px-2.5 py-1.5 text-sm text-ink-soft"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
+        <div className="mt-3">
+          {!moneyTypeReady && amountOk && (
+            <p className="mb-2 text-sm text-neg">Pick Online or Cash before saving.</p>
           )}
           {/* A Fix is a re-entry of the same transaction, so the category it had
               is an answer the user has already given. Surfaced as one button

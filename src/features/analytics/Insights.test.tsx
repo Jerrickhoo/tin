@@ -157,11 +157,13 @@ it('ignores stale refresh responses and retries read failures', async () => {
 })
 it('opens a day using keyboard-compatible controls and Back restores month/day', async () => {
   open('/calendar?month=2026-10')
-  const day = await screen.findByRole('button', { name: '2026-10-19, 1 items' })
+  const day = await screen.findByRole('button', { name: '2026-10-19, 1 item' })
+  expect(day.textContent).toBe('19')
   day.focus()
   fireEvent.keyDown(day, { key: 'ArrowRight' })
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '2026-10-20, 0 items' }))
   fireEvent.click(day)
+  expect(screen.getByRole('heading', { name: '2026-10-19 · 1 item' })).toBeTruthy()
   fireEvent.click(screen.getByRole('link', { name: 'View these dates in History' }))
   expect(JSON.parse(screen.getByTestId('destination').textContent!).state).toEqual({
     from: '2026-10-19',
@@ -170,7 +172,7 @@ it('opens a day using keyboard-compatible controls and Back restores month/day',
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   await screen.findByRole('button', { name: 'Close day' })
   expect(
-    screen.getByRole('button', { name: '2026-10-19, 1 items' }).getAttribute('aria-pressed'),
+    screen.getByRole('button', { name: '2026-10-19, 1 item' }).getAttribute('aria-pressed'),
   ).toBe('true')
   fireEvent.click(screen.getByRole('link', { name: 'Expense' }))
   expect(JSON.parse(screen.getByTestId('destination').textContent!).search).toBe(
@@ -235,4 +237,22 @@ it('opens the exact date range behind a net spending bar', async () => {
     from: '2026-10-01',
     to: '2026-10-24',
   })
+})
+
+it('plots the same elapsed dates and excludes later spending last month', async () => {
+  read.mockResolvedValue({
+    ...data,
+    rows: [
+      ledgerRow('today', { amount_centavos: -10000 }),
+      ledgerRow('prior', { amount_centavos: -5000, occurred_at: '2026-09-24T04:00:00Z' }),
+      ledgerRow('later', { amount_centavos: -30000, occurred_at: '2026-09-25T04:00:00Z' }),
+    ],
+  })
+  open()
+  const bars = await screen.findByRole('group', { name: 'Net spending comparison' })
+  expect(bars.textContent).toContain('Oct 1–24₱100.00')
+  expect(bars.textContent).toContain('Sep 1–24₱50.00')
+  expect(
+    [...bars.querySelectorAll<HTMLElement>('.comparison-track > div')].map((b) => b.style.width),
+  ).toEqual(['100%', '50%'])
 })

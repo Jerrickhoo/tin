@@ -288,3 +288,12 @@ it('keeps a rejected schedule-only draft reviewable after rollback', async () =>
       .getAttribute('href'),
   ).toBe('/recurring')
 })
+
+it('keeps debt and refund actions in More while search stays visible', async () => {
+  open()
+  await screen.findByRole('searchbox')
+  expect(screen.queryByRole('button', { name: 'Record a refund' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /More \+/ }))
+  expect(screen.getByRole('button', { name: 'Lend, borrow or add debt' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Record a refund' })).toBeTruthy()
+})

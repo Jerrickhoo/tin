@@ -222,7 +222,11 @@ it('suppresses seen hints and persists snooze/dismiss/disable across reopen with
   fireEvent.click(screen.getByRole('button', { name: 'Show again' }))
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss this stage' }))
   expect(screen.getByText('No reminders to show.')).toBeDefined()
+  const preferences = screen.getByText('Reminders').closest('details')!
+  expect(preferences.open).toBe(false)
+  fireEvent.click(preferences.querySelector('summary')!)
   fireEvent.click(screen.getByRole('checkbox', { name: 'In-app reminders' }))
+  expect(preferences.querySelector('summary')?.textContent).toContain('Off')
   expect(await screen.findByText(/Reminders are disabled/)).toBeDefined()
   expect(await readDebtSnapshot()).toEqual(before)
   expect(await db.outbox.count()).toBe(0)
@@ -265,4 +269,13 @@ it('refreshes a stale obligation before enabling repayment', async () => {
   expect(
     (screen.getByRole('button', { name: 'Confirm financial entry' }) as HTMLButtonElement).disabled,
   ).toBe(true)
+})
+
+it('shows two balances and one add action before a first debt', async () => {
+  open()
+  await screen.findByRole('button', { name: 'Add a debt' })
+  expect(screen.getByText('I owe')).toBeTruthy()
+  expect(screen.getByText('Owed to me')).toBeTruthy()
+  expect(screen.queryByLabelText('Find person or note')).toBeNull()
+  expect(screen.queryByLabelText('Direction')).toBeNull()
 })

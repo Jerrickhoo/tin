@@ -18,8 +18,11 @@ const button = 'min-h-11 rounded-xl border border-line px-3 py-2 text-sm'
 function useReminderAnchor(id: string, ready: boolean) {
   const { hash } = useLocation()
   useEffect(() => {
-    if (ready && hash === `#${id}`)
-      document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
+    if (ready && hash === `#${id}`) {
+      const target = document.getElementById(id)
+      if (target instanceof HTMLDetailsElement) target.open = true
+      target?.scrollIntoView?.({ block: 'start' })
+    }
   }, [hash, id, ready])
 }
 function useReminders() {
@@ -95,8 +98,14 @@ export function ReminderQueue() {
   if (error) return <p role="alert">{error}</p>
   if (!preferences) return null
   return (
-    <section id="reminders" aria-label="Your reminders" className="card min-w-0 space-y-3 p-4">
-      <h2 className="font-semibold">Your reminders</h2>
+    <details
+      id="reminders"
+      className="card min-w-0 px-4 py-2 open:space-y-3"
+      open={!!items.length || !!candidates.length}
+    >
+      <summary className="min-h-11 py-3 font-semibold">
+        Your reminders{items.length ? ' · ' + items.length : ''}
+      </summary>
       <p className="text-xs text-ink-soft">
         Only for you, while Tin is open. Dismiss hides this stage until the due stage or remaining
         amount changes. Snooze hides an item for three Manila days.
@@ -196,7 +205,7 @@ export function ReminderQueue() {
             ))}
         </details>
       )}
-    </section>
+    </details>
   )
 }
 
@@ -206,7 +215,11 @@ export function ReminderPreferencesPanel() {
   if (error) return <p role="alert">{error}</p>
   if (!preferences) return null
   return (
-    <section id="reminder-preferences" className="card space-y-3 p-4">
+    <details id="reminder-preferences" className="card px-4 py-2 open:space-y-3">
+      <summary className="min-h-11 py-3 text-sm">
+        Reminders{' '}
+        <span className="float-right text-accent">{preferences.enabled ? 'On' : 'Off'}</span>
+      </summary>
       <label className="flex min-h-11 items-center gap-2">
         <input
           type="checkbox"
@@ -248,6 +261,6 @@ export function ReminderPreferencesPanel() {
       >
         Reset hidden reminders
       </button>
-    </section>
+    </details>
   )
 }

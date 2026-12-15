@@ -1,5 +1,11 @@
-/* Amber is the mobile default. Saved palettes remain available in Appearance. */
-:root[data-theme='amber'] {
+/* These dark palettes share Amber’s layout and typography. */
+:root:is(
+  [data-theme='amber'],
+  [data-theme='sea-glass'],
+  [data-theme='iris'],
+  [data-theme='port'],
+  [data-theme='citron']
+) {
   body {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -163,6 +169,42 @@
   main {
     overflow-wrap: anywhere;
   }
+  /* Taller than a 6px bar, so the mark reads as a mark and not a gap in the fill. */
+  .envelope-card .meter {
+    overflow: visible;
+  }
+  .meter-pace {
+    --mark: calc(var(--px-unit) * 2);
+    inset-block: calc(var(--mark) * -2);
+    width: var(--mark);
+    left: min(var(--tick, 0%), 100% - var(--mark));
+    box-shadow: 0 0 0 var(--mark) var(--color-base);
+  }
+  .auth-screen.mx-auto {
+    max-width: 26rem;
+    padding-inline: clamp(22px, 7vw, 32px);
+  }
+  .auth-screen > section {
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+  .auth-screen input:not([type='checkbox']) {
+    border: 0;
+    border-radius: 0;
+    border-bottom: 1px solid var(--color-line);
+    padding: 6px 0 13px;
+    background: transparent;
+    font-weight: 400;
+    caret-color: var(--color-accent);
+  }
+  .auth-screen input:focus {
+    border-color: var(--color-accent);
+  }
+  .auth-screen button[type='submit'] {
+    margin-top: 14px;
+    min-height: 52px;
+  }
   @media (width < 48rem) {
     main.mx-auto {
       padding-inline: clamp(14px, 4.4vw, 20px);
@@ -231,6 +273,32 @@
 }
 .envelope-switch:focus-within {
   outline: 2px solid var(--color-accent);
+}
+.daily-amount summary {
+  list-style: none;
+  cursor: pointer;
+}
+.daily-amount summary::-webkit-details-marker {
+  display: none;
+}
+.daily-amount summary > span:first-child::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 0 3px 9px;
+  border: solid var(--color-accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.daily-amount[open] summary > span:first-child::after {
+  transform: rotate(225deg);
+}
+.daily-amount[open] > div {
+  margin-block: 12px;
+}
+.allowance-body:has(details[open]) {
+  align-items: start;
 }
 .allowance-number {
   font-size: clamp(2.6rem, 13vw, 3.8rem);
@@ -364,17 +432,6 @@
 .envelope-card .meter {
   margin-top: 4px;
 }
-/* Taller than a 6px bar, so the mark reads as a mark and not a gap in the fill. */
-:root[data-theme='amber'] .envelope-card .meter {
-  overflow: visible;
-}
-:root[data-theme='amber'] .meter-pace {
-  --mark: calc(var(--px-unit) * 2);
-  inset-block: calc(var(--mark) * -2);
-  width: var(--mark);
-  left: min(var(--tick, 0%), 100% - var(--mark));
-  box-shadow: 0 0 0 var(--mark) var(--color-base);
-}
 .comparison-bars {
   display: grid;
   gap: 14px;
@@ -467,31 +524,6 @@
   letter-spacing: -0.035em;
   font-weight: 500;
 }
-:root[data-theme='amber'] .auth-screen.mx-auto {
-  max-width: 26rem;
-  padding-inline: clamp(22px, 7vw, 32px);
-}
-:root[data-theme='amber'] .auth-screen > section {
-  background: none;
-  border: 0;
-  padding: 0;
-}
-:root[data-theme='amber'] .auth-screen input:not([type='checkbox']) {
-  border: 0;
-  border-radius: 0;
-  border-bottom: 1px solid var(--color-line);
-  padding: 6px 0 13px;
-  background: transparent;
-  font-weight: 400;
-  caret-color: var(--color-accent);
-}
-:root[data-theme='amber'] .auth-screen input:focus {
-  border-color: var(--color-accent);
-}
-:root[data-theme='amber'] .auth-screen button[type='submit'] {
-  margin-top: 14px;
-  min-height: 52px;
-}
 @media (height<690px) {
   .auth-screen.mx-auto {
     gap: 16px;
@@ -517,4 +549,68 @@
 }
 .chart-slider::-webkit-slider-thumb {
   width: 12px;
+}
+
+.budget-envelope::after,
+.budget-receipts summary::after {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border: solid var(--color-ink-mute);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.budget-receipts summary {
+  list-style: none;
+}
+.budget-receipts summary::-webkit-details-marker {
+  display: none;
+}
+.budget-receipts summary > span:first-child {
+  margin-right: auto;
+}
+.budget-receipts summary::after {
+  transform: rotate(45deg);
+}
+.budget-receipts[open] summary::after {
+  transform: rotate(225deg);
+}
+.budget-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.budget-week button {
+  min-height: 44px;
+  background: var(--color-surface);
+  border-radius: 6px;
+  font-size: clamp(0.75rem, 3.4vw, 0.9rem);
+  color: var(--color-ink-soft);
+}
+.budget-week button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 700;
+}
+
+details .budget-week button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-base));
+  color: var(--color-accent);
+}
+
+.goal-progress {
+  appearance: none;
+  background: var(--color-line);
+  border: 0;
+}
+.goal-progress::-webkit-progress-bar {
+  background: var(--color-line);
+}
+.goal-progress::-webkit-progress-value {
+  background: var(--color-accent);
+}
+.goal-progress::-moz-progress-bar {
+  background: var(--color-accent);
 }

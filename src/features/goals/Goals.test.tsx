@@ -86,7 +86,7 @@ async function confirm() {
 }
 it('keeps creation and funding drafts when review is canceled; reserves parent money once after confirmation', async () => {
   open()
-  await screen.findByRole('heading', { name: 'Goals & allocations' })
+  await screen.findByRole('heading', { name: 'Goals' })
   fireEvent.click(screen.getByRole('button', { name: 'New goal' }))
   fireEvent.change(screen.getByLabelText('Goal name'), { target: { value: 'Watch' } })
   fireEvent.change(screen.getByLabelText('Target (₱)'), { target: { value: '300' } })
@@ -103,6 +103,10 @@ it('keeps creation and funding drafts when review is canceled; reserves parent m
   expect((screen.getByLabelText('Amount (₱)') as HTMLInputElement).value).toBe('300')
   fireEvent.click(screen.getByRole('button', { name: 'Review funding' }))
   await confirm()
+  expect(
+    (screen.getByRole('progressbar', { name: 'Watch progress' }) as HTMLProgressElement).value,
+  ).toBe(30000)
+  expect(screen.getByText('100%')).toBeTruthy()
   expect(screen.getByText('₱700.00')).toBeTruthy()
   expect(screen.getByText(/Reserved ₱300.00 · purchased ₱0.00/)).toBeTruthy()
   expect(await (await localDb()).entries.count()).toBe(1)
@@ -151,6 +155,7 @@ it('retains a split draft across sync and refuses a stale rule revision', async 
     }
   await saveGoalEvents([split])
   open()
+  fireEvent.click(await screen.findByText('Split new parent income'))
   await screen.findByLabelText('Watch (%)')
   fireEvent.change(screen.getByLabelText('Watch (%)'), { target: { value: '40' } })
   await saveGoalEvents([
@@ -200,6 +205,7 @@ it('keeps actual overspending visible as an underfunded reservation', async () =
 it('reviews monthly funding and edits the rule prospectively without rewriting the occurrence', async () => {
   await seedGoal()
   open()
+  fireEvent.click(await screen.findByText('Monthly allocation rules'))
   await screen.findByLabelText('Monthly amount (₱)')
   fireEvent.change(screen.getByLabelText('Monthly amount (₱)'), { target: { value: '100' } })
   fireEvent.click(screen.getByRole('button', { name: 'Review monthly rule' }))

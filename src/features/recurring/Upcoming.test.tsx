@@ -10,7 +10,7 @@ import { localDb, openForUser, setFinancialCapability, wipeLocalDb } from '../..
 import { addIncome } from '../../db/entries'
 import { saveScheduleEvents, scheduleBase } from '../../db/schedules'
 import { scheduleEvents } from '../../lib/schedules'
-import { manilaDayKey, manilaMonthKey } from '../../lib/dates'
+import { manilaDayKey, manilaMonthKey, nextMonthKey } from '../../lib/dates'
 const { now } = vi.hoisted(() => ({ now: new Date() }))
 vi.mock('../../lib/reporting-clock', () => ({ useReportingClock: () => now }))
 const env = {
@@ -65,7 +65,10 @@ function open() {
     </MemoryRouter>,
   )
 }
-async function definition(kind: 'subscription' | 'installment' = 'subscription') {
+async function definition(
+  kind: 'subscription' | 'installment' = 'subscription',
+  start = manilaDayKey(now),
+) {
   const id = crypto.randomUUID()
   await saveScheduleEvents([
     {
@@ -77,9 +80,9 @@ async function definition(kind: 'subscription' | 'installment' = 'subscription')
       envelope_id: env.id,
       category_id: cat.id,
       money_type: 'online',
-      start_on: manilaDayKey(now),
-      day: Number(manilaDayKey(now).slice(8)),
-      effective_month: manilaMonthKey(now),
+      start_on: start,
+      day: Number(start.slice(8)),
+      effective_month: start.slice(0, 7),
       state: 'active',
       amounts: kind === 'installment' ? [100000, 100000, 100000] : [29900],
       fees: kind === 'installment' ? [0, 0, 0] : [0],
@@ -92,6 +95,8 @@ async function definition(kind: 'subscription' | 'installment' = 'subscription')
 it('keeps creation drafts through review cancellation and creates reminders without cash', async () => {
   open()
   await screen.findByRole('heading', { name: 'Upcoming' })
+  expect(screen.queryByRole('button', { name: 'New subscription' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Add a bill' }))
   fireEvent.click(screen.getByRole('button', { name: 'New subscription' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Music' } })
   fireEvent.change(screen.getByLabelText('Category'), { target: { value: cat.id } })
@@ -111,6 +116,7 @@ it('keeps creation drafts through review cancellation and creates reminders with
 it('blocks an already-expensed upfront purchase before saving installment plans', async () => {
   open()
   await screen.findByRole('heading', { name: 'Upcoming' })
+  fireEvent.click(screen.getByRole('button', { name: 'Add a bill' }))
   fireEvent.click(screen.getByRole('button', { name: 'New installment plan' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Phone' } })
   fireEvent.change(screen.getByLabelText('Category'), { target: { value: cat.id } })
@@ -130,7 +136,10 @@ it('shows separate funds and budget, confirms actual dates/accounts, and voids t
   open()
   await screen.findByRole('heading', { name: 'Music' })
   const section = screen.getByRole('region', { name: 'Music' })
-  fireEvent.click(within(section).getAllByText(/remaining ·/)[0])
+  const next = screen.getByRole('link', { name: /Music.*299.00.*Review/ })
+  fireEvent.click(next)
+  await waitFor(() => expect(section.querySelector('details')?.open).toBe(true))
+  expect(next.getAttribute('href')).toBe('/recurring#' + section.querySelector('details')?.id)
   expect(within(section).getAllByText(/Account funds \(Online\)/).length).toBeGreaterThan(0)
   expect(within(section).getAllByText(/Budget after reservations/).length).toBeGreaterThan(0)
   fireEvent.click(within(section).getAllByRole('button', { name: 'Confirm payment' })[0])
@@ -162,4 +171,13 @@ it('keeps finite obligations visible without subscription pause, cancel or skip 
   ).toBeTruthy()
   expect(within(section).queryByRole('button', { name: 'Skip occurrence' })).toBeNull()
   expect(within(section).getByText(/remaining obligation .3,000.00/)).toBeTruthy()
+})
+
+it('leads with the next subscription even when it starts beyond next month', async () => {
+  const start = nextMonthKey(nextMonthKey(manilaMonthKey(now))) + '-03'
+  await definition('subscription', start)
+  open()
+  const next = await screen.findByRole('link', { name: /Music.*Review/ })
+  expect(next.textContent).toContain(start)
+  expect(await (await localDb()).entries.count()).toBe(1)
 })

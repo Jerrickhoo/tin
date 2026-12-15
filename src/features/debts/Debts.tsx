@@ -48,22 +48,28 @@ export function Debts() {
   )
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-5 py-8">
-      <h1 className="font-display text-[1rem]">Debts · Utang</h1>
-      <p className="text-sm text-ink-soft">
-        Receivables and payables are separate from available cash. Repayments record actual money
-        received or paid; due dates never mark a debt paid.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Link className={button} to="/recurring">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="font-display text-[1rem]">Debts · Utang</h1>
+        <Link className="py-3 text-sm text-accent" to="/recurring">
           Upcoming
         </Link>
-        <Link className={button} to="/history">
-          History
-        </Link>
-        <button className={button} onClick={() => setSheet({ mode: 'principal' })}>
-          Lend, borrow or enter old debt
-        </button>
       </div>
+      {debts.length > 0 && (
+        <>
+          <p className="text-sm text-ink-soft">
+            Receivables and payables are separate from available cash. Repayments record actual
+            money received or paid; due dates never mark a debt paid.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link className={button} to="/history">
+              History
+            </Link>
+            <button className={button} onClick={() => setSheet({ mode: 'principal' })}>
+              Lend, borrow or enter old debt
+            </button>
+          </div>
+        </>
+      )}
       {error ? (
         <div role="alert">
           {error}
@@ -75,60 +81,83 @@ export function Debts() {
         <p role="status">Loading debts…</p>
       ) : (
         <>
-          <div className="card space-y-2 p-4 text-sm">
-            <p>
-              Owed to me:{' '}
-              {formatPHP(
-                sumCentavos(
-                  debts.filter((d) => d.direction === 'Owed to me').map((d) => d.remaining),
-                ),
-              )}
-            </p>
-            <p>
-              I owe:{' '}
-              {formatPHP(
-                sumCentavos(debts.filter((d) => d.direction === 'I owe').map((d) => d.remaining)),
-              )}
-            </p>
-            <p className="text-xs text-ink-mute">
-              Includes expense reimbursement claims. Totals cover all records; filters below only
-              change the list.
-            </p>
-          </div>
-          <label className="text-sm">
-            Find person or note
-            <input
-              className="mt-1 min-h-11 w-full rounded-xl border border-line bg-base p-3"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </label>
-          <div className="flex flex-wrap gap-3">
-            <label>
-              Direction
-              <select
-                className="ml-2 min-h-11 rounded border border-line bg-base p-2"
-                value={direction}
-                onChange={(e) => setDirection(e.target.value)}
-              >
-                {['All', 'I owe', 'Owed to me'].map((v) => (
-                  <option key={v}>{v}</option>
+          {debts.length === 0 ? (
+            <>
+              <dl className="grid grid-cols-2 gap-3 border-y border-line py-5">
+                {['I owe', 'Owed to me'].map((label) => (
+                  <div key={label}>
+                    <dt className="text-sm text-ink-soft">{label}</dt>
+                    <dd className="mt-1 text-2xl font-semibold tabular-nums">{formatPHP(0)}</dd>
+                  </div>
                 ))}
-              </select>
-            </label>
-            <label>
-              Status
-              <select
-                className="ml-2 min-h-11 rounded border border-line bg-base p-2"
-                value={status}
-                onChange={(e) => setStatus(e.target.value)}
+              </dl>
+              <button
+                className="min-h-12 bg-accent text-sm font-semibold text-on-accent"
+                onClick={() => setSheet({ mode: 'principal' })}
               >
-                {['All', 'Unpaid', 'Partly paid', 'Settled', 'Canceled'].map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-            </label>
-          </div>
+                Add a debt
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="card space-y-2 p-4 text-sm">
+                <p>
+                  Owed to me:{' '}
+                  {formatPHP(
+                    sumCentavos(
+                      debts.filter((d) => d.direction === 'Owed to me').map((d) => d.remaining),
+                    ),
+                  )}
+                </p>
+                <p>
+                  I owe:{' '}
+                  {formatPHP(
+                    sumCentavos(
+                      debts.filter((d) => d.direction === 'I owe').map((d) => d.remaining),
+                    ),
+                  )}
+                </p>
+                <p className="text-xs text-ink-mute">
+                  Includes expense reimbursement claims. Totals cover all records; filters below
+                  only change the list.
+                </p>
+              </div>
+              <label className="text-sm">
+                Find person or note
+                <input
+                  className="mt-1 min-h-11 w-full rounded-xl border border-line bg-base p-3"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </label>
+              <div className="flex flex-wrap gap-3">
+                <label>
+                  Direction
+                  <select
+                    className="ml-2 min-h-11 rounded border border-line bg-base p-2"
+                    value={direction}
+                    onChange={(e) => setDirection(e.target.value)}
+                  >
+                    {['All', 'I owe', 'Owed to me'].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Status
+                  <select
+                    className="ml-2 min-h-11 rounded border border-line bg-base p-2"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value)}
+                  >
+                    {['All', 'Unpaid', 'Partly paid', 'Settled', 'Canceled'].map((v) => (
+                      <option key={v}>{v}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </>
+          )}
           {selected && (
             <Link className="text-accent underline" to="/debts">
               Show all debts
@@ -195,13 +224,7 @@ export function Debts() {
               </details>
             </section>
           ))}
-          {!filtered.length && (
-            <p>
-              {debts.length
-                ? 'No debts match these filters.'
-                : 'No debts or reimbursement claims yet.'}
-            </p>
-          )}
+          {debts.length > 0 && !filtered.length && <p>No debts match these filters.</p>}
         </>
       )}
       {sheet && <FinancialSheet request={sheet} onClose={() => setSheet(null)} />}

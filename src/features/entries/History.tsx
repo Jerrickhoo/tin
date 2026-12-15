@@ -130,6 +130,7 @@ export function History() {
   const [loading, setLoading] = useState(true)
   const [sourceSearching, setSourceSearching] = useState<boolean | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [retry, setRetry] = useState(0)
   const [rows, setRows] = useState<EntryRow[] | null>(null)
   const [hasMore, setHasMore] = useState(false)
@@ -473,14 +474,125 @@ export function History() {
       <header className="flex items-center justify-between gap-2">
         <h1 className="font-display text-[1rem] text-ink">History</h1>
         <div className="flex items-center gap-4 text-sm text-accent">
-          <Link className="py-3" to="/budget" aria-label="Budget assignments">
-            Budget
-          </Link>
-          <Link className="py-3" to="/debts">
-            Debts · Utang
-          </Link>
+          <button
+            type="button"
+            aria-expanded={actionsOpen}
+            className="min-h-11"
+            onClick={() => setActionsOpen(!actionsOpen)}
+          >
+            More {actionsOpen ? '−' : '+'}
+          </button>
         </div>
       </header>
+      {actionsOpen && (
+        <div className="space-y-3 border-b border-line pb-3">
+          <div className="flex flex-wrap justify-between text-sm text-accent">
+            <Link className="py-3" to="/budget" aria-label="Budget assignments">
+              Budget
+            </Link>
+            <Link className="py-3" to="/debts">
+              Debts · Utang
+            </Link>
+          </div>
+          <div className="-my-2 flex flex-wrap items-center justify-between gap-x-3 border-t border-line">
+            <button
+              type="button"
+              onClick={() => setFinancialSheet({ mode: 'principal' })}
+              className="press min-h-11 text-sm text-accent"
+            >
+              Lend, borrow or add debt
+            </button>
+            <button
+              type="button"
+              onClick={() => setFinancialSheet({ mode: 'refund' })}
+              className="press min-h-11 text-sm text-accent"
+            >
+              Record a refund
+            </button>
+          </div>
+
+          {!!obligations.length && (
+            <details className="card p-3">
+              <summary className="cursor-pointer text-sm">
+                Repayment records ({obligations.length})
+              </summary>
+              <p className="mt-2 text-xs text-ink-mute">
+                Open a record to see its current remaining amount and record a partial or full
+                payment. Due dates never mark it paid.
+              </p>
+              {obligations
+                .filter((item) => !item.voided_at)
+                .map((item) => (
+                  <div key={item.id} className="mt-2 border-t border-line pt-2 text-sm">
+                    <Link
+                      className="block min-h-11 py-2 text-accent underline"
+                      to={`/debts?debt=${item.id}`}
+                    >
+                      Open debt details
+                    </Link>
+                    <span>
+                      {item.type === 'payable_principal'
+                        ? 'I owe'
+                        : item.type === 'receivable_principal'
+                          ? 'Owed to me'
+                          : 'Purchase reimbursement'}{' '}
+                      · {item.person ?? 'Unnamed'} · {formatPHP(outstanding[item.id] ?? 0)} left ·{' '}
+                      {item.due_on ? `due ${item.due_on}` : 'No due date'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFinancialSheet({ mode: 'settle', obligation: item })}
+                      disabled={outstanding[item.id] === 0}
+                      className="press ml-2 rounded border border-line px-2 py-1 text-accent"
+                    >
+                      Record repayment
+                    </button>
+                    {(item.type === 'expense_reimbursement' || !item.origin_group_id) && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer text-xs">
+                          Cancel this non-cash claim or opening record
+                        </summary>
+                        <p className="mt-2 text-xs">
+                          No cash entry is reversed. Active payments must be voided first.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void cancelObligation(item.id)
+                              .then(() => {
+                                bump()
+                                toast.show('Record canceled; no money moved')
+                              })
+                              .catch((error) =>
+                                toast.show(errorMessage(error, 'cancel the claim'), 'error'),
+                              )
+                          }
+                          className="press mt-2 rounded border border-line p-2 text-neg"
+                        >
+                          Confirm cancellation
+                        </button>
+                      </details>
+                    )}
+                  </div>
+                ))}
+            </details>
+          )}
+          {obligations.some((item) => item.voided_at) && (
+            <details className="card p-3 text-xs text-ink-mute">
+              <summary className="cursor-pointer">Canceled repayment records</summary>
+              {obligations
+                .filter((item) => item.voided_at)
+                .map((item) => (
+                  <p key={item.id} className="mt-2">
+                    Canceled {item.type.replaceAll('_', ' ')} · {item.person ?? 'Unnamed'} ·
+                    Original {formatPHP(item.amount_centavos)} ·{' '}
+                    {manilaDate.format(new Date(item.voided_at!))}
+                  </p>
+                ))}
+            </details>
+          )}
+        </div>
+      )}
       {receipt && (
         <p className="text-sm">
           Showing one linked movement.{' '}
@@ -489,22 +601,6 @@ export function History() {
           </Link>
         </p>
       )}
-      <div className="-my-2 flex flex-wrap items-center justify-between gap-x-3 border-t border-line">
-        <button
-          type="button"
-          onClick={() => setFinancialSheet({ mode: 'principal' })}
-          className="press min-h-11 text-sm text-accent"
-        >
-          Lend, borrow or add debt
-        </button>
-        <button
-          type="button"
-          onClick={() => setFinancialSheet({ mode: 'refund' })}
-          className="press min-h-11 text-sm text-accent"
-        >
-          Record a refund
-        </button>
-      </div>
       {conflicts.map((item) => (
         <section key={item.id} role="alert" className="card border-neg p-3 text-sm">
           <p>
@@ -589,86 +685,6 @@ export function History() {
           )}
         </section>
       ))}
-      {!!obligations.length && (
-        <details className="card p-3">
-          <summary className="cursor-pointer text-sm">
-            Repayment records ({obligations.length})
-          </summary>
-          <p className="mt-2 text-xs text-ink-mute">
-            Open a record to see its current remaining amount and record a partial or full payment.
-            Due dates never mark it paid.
-          </p>
-          {obligations
-            .filter((item) => !item.voided_at)
-            .map((item) => (
-              <div key={item.id} className="mt-2 border-t border-line pt-2 text-sm">
-                <Link
-                  className="block min-h-11 py-2 text-accent underline"
-                  to={`/debts?debt=${item.id}`}
-                >
-                  Open debt details
-                </Link>
-                <span>
-                  {item.type === 'payable_principal'
-                    ? 'I owe'
-                    : item.type === 'receivable_principal'
-                      ? 'Owed to me'
-                      : 'Purchase reimbursement'}{' '}
-                  · {item.person ?? 'Unnamed'} · {formatPHP(outstanding[item.id] ?? 0)} left ·{' '}
-                  {item.due_on ? `due ${item.due_on}` : 'No due date'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFinancialSheet({ mode: 'settle', obligation: item })}
-                  disabled={outstanding[item.id] === 0}
-                  className="press ml-2 rounded border border-line px-2 py-1 text-accent"
-                >
-                  Record repayment
-                </button>
-                {(item.type === 'expense_reimbursement' || !item.origin_group_id) && (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-xs">
-                      Cancel this non-cash claim or opening record
-                    </summary>
-                    <p className="mt-2 text-xs">
-                      No cash entry is reversed. Active payments must be voided first.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void cancelObligation(item.id)
-                          .then(() => {
-                            bump()
-                            toast.show('Record canceled; no money moved')
-                          })
-                          .catch((error) =>
-                            toast.show(errorMessage(error, 'cancel the claim'), 'error'),
-                          )
-                      }
-                      className="press mt-2 rounded border border-line p-2 text-neg"
-                    >
-                      Confirm cancellation
-                    </button>
-                  </details>
-                )}
-              </div>
-            ))}
-        </details>
-      )}
-      {obligations.some((item) => item.voided_at) && (
-        <details className="card p-3 text-xs text-ink-mute">
-          <summary className="cursor-pointer">Canceled repayment records</summary>
-          {obligations
-            .filter((item) => item.voided_at)
-            .map((item) => (
-              <p key={item.id} className="mt-2">
-                Canceled {item.type.replaceAll('_', ' ')} · {item.person ?? 'Unnamed'} · Original{' '}
-                {formatPHP(item.amount_centavos)} · {manilaDate.format(new Date(item.voided_at!))}
-              </p>
-            ))}
-        </details>
-      )}
-
       <div className="flex flex-col gap-2">
         <div className="flex gap-2">
           <div className="relative min-w-0 flex-1">

@@ -160,6 +160,14 @@ it('shows the active spending envelope rate and keeps untouched savings out of t
   const selector = await screen.findByLabelText('Allowance envelope')
   expect(screen.getByText('Daily allowance').nextElementSibling?.textContent).toBe('₱100.00')
   expect(screen.getByRole('img', { name: '₱700.00 free of ₱750.00 set aside' })).toBeTruthy()
+  const daily = screen.getByText('Daily allowance').closest('details')!
+  expect(daily.open).toBe(false)
+  fireEvent.click(daily.querySelector('summary')!)
+  expect(daily.open).toBe(true)
+  expect(daily.textContent).toContain('₱700.00 available ÷ 7 spending days')
+  expect(screen.getByRole('link', { name: 'Edit spending days' }).getAttribute('href')).toBe(
+    '/budget?envelope=needs',
+  )
   const disclosure = screen.getByRole('button', { name: 'Needs details' })
   expect(disclosure.getAttribute('aria-expanded')).toBe('false')
   expect(screen.queryByRole('link', { name: 'Goals' })).toBeNull()
@@ -241,5 +249,33 @@ it('inspects spending days and opens only the selected Manila date in History', 
   expect(JSON.parse(screen.getByTestId('filter').textContent!)).toEqual({
     from: '2026-10-19',
     to: '2026-10-19',
+  })
+})
+
+it('keeps the chart scope, selected day and History drilldown together', async () => {
+  const db = await localDb()
+  await db.envelopes.add({ ...env, id: 'wants', name: 'Wants', sort_order: 1 })
+  await db.entries.bulkAdd([
+    ledgerRow('food', { occurred_at: now.toISOString() }),
+    ledgerRow('fare', { amount_centavos: -1200 }),
+    ledgerRow('books', {
+      envelope_id: 'wants',
+      occurred_at: now.toISOString(),
+      amount_centavos: -2000,
+    }),
+  ])
+  open()
+  const selector = await screen.findByLabelText('Allowance envelope')
+  expect(screen.getByRole('link', { name: 'View entries, ₱82.00' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Needs' }))
+  expect(screen.getByRole('link', { name: 'View entries, ₱62.00' })).toBeTruthy()
+  fireEvent.change(selector, { target: { value: 'wants' } })
+  expect(screen.getByRole('link', { name: 'View entries, ₱20.00' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('slider', { name: 'Inspect spending by day' }))
+  fireEvent.click(screen.getByRole('link', { name: 'Day’s entries, ₱20.00' }))
+  expect(JSON.parse(screen.getByTestId('filter').textContent!)).toEqual({
+    from: '2026-10-25',
+    to: '2026-10-25',
+    envelopeIds: ['wants'],
   })
 })

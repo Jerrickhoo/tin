@@ -146,12 +146,13 @@ export function Insights() {
             </div>
             <dl className="space-y-2">
               <Money label="Returns" value={summary.returnedCentavos} />
-              <Money label="Net spending" value={summary.netSpendingCentavos} />
+              {(future || !previous) && (
+                <Money label="Net spending" value={summary.netSpendingCentavos} />
+              )}
             </dl>
+            {!future && previous && <NetComparison periods={trend.slice(-2).reverse()} />}
             <details className="report-details">
-              <summary className="text-sm font-medium text-ink-soft">
-                {future ? 'Calculation' : 'Details & comparison'}
-              </summary>
+              <summary className="text-sm font-medium text-ink-soft">Calculation</summary>
               <p>
                 {from} – {to} · Manila dates
               </p>
@@ -163,12 +164,8 @@ export function Insights() {
               {!future && previous && (
                 <p className="text-sm">
                   Previous gross {formatPHP(previous.summary.spendingCentavos)} · returned{' '}
-                  {formatPHP(previous.summary.returnedCentavos)} · net{' '}
-                  {formatPHP(previous.summary.netSpendingCentavos)} for {previous.month}-01 through{' '}
-                  {previous.month}-{String(previous.through).padStart(2, '0')}.{' '}
-                  {month === current && !previous.shorter
-                    ? 'Same elapsed calendar dates; today is still in progress.'
-                    : 'Full previous month; month lengths may differ.'}
+                  {formatPHP(previous.summary.returnedCentavos)}.
+                  {month === current && ' Today is still in progress.'}
                 </p>
               )}
             </details>
@@ -331,6 +328,49 @@ function Money({ label, value }: { label: string; value: number }) {
     <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm">
       <dt>{label}</dt>
       <dd className="tabular-nums">{formatPHP(value)}</dd>
+    </div>
+  )
+}
+
+function NetComparison({ periods }: { periods: ReturnType<typeof comparableReview> }) {
+  // Use one zero line for both months, even if returns exceeded purchases.
+  const values = periods.map((p) => p.summary.netSpendingCentavos)
+  const low = Math.min(0, ...values)
+  const span = Math.max(0, ...values) - low || 1
+  return (
+    <div
+      role="group"
+      aria-label="Net spending comparison"
+      className="space-y-3 border-t border-line pt-3"
+    >
+      <p className="text-sm font-semibold">Net spending</p>
+      {periods.map(({ month, through }, index) => {
+        const net = values[index]
+        const label = new Date(month + '-01T12:00:00+08:00').toLocaleString('en-PH', {
+          month: 'short',
+          timeZone: 'Asia/Manila',
+        })
+        return (
+          <dl key={month}>
+            <Money label={label + ' ' + (through === 1 ? '1' : '1–' + through)} value={net} />
+            <div aria-hidden className="comparison-track relative">
+              <div
+                style={{
+                  marginLeft: (100 * (Math.min(0, net) - low)) / span + '%',
+                  width: (100 * Math.abs(net)) / span + '%',
+                  background: index === 0 ? 'var(--color-accent)' : 'var(--color-ink-mute)',
+                }}
+              />
+              {low < 0 && (
+                <span
+                  className="absolute inset-y-0 border-l border-ink"
+                  style={{ left: (-100 * low) / span + '%' }}
+                />
+              )}
+            </div>
+          </dl>
+        )
+      })}
     </div>
   )
 }

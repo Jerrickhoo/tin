@@ -27,6 +27,12 @@ const InsightsIcon = (
     <path d="M4 20v-7m8 7V4m8 16V9" strokeWidth="3.2" />
   </svg>
 )
+const BudgetIcon = (
+  <svg {...iconProps}>
+    <path d="M20 8H5a2 2 0 0 1-.4-4L17 2v6M3 6v13a2 2 0 0 0 2 2h15V8" />
+    <path d="M20 12h-4a2 2 0 0 0 0 4h4" />
+  </svg>
+)
 const SettingsIcon = (
   <svg {...iconProps}>
     <path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
@@ -54,15 +60,6 @@ const DESTINATIONS = [
 const ADD_GRADIENT =
   'var(--add-background, linear-gradient(180deg, color-mix(in srgb, var(--color-accent), white 20%) 0 34%, var(--color-accent) 34% 68%, color-mix(in srgb, var(--color-accent), black 12%) 68% 100%))'
 
-/**
- * Two navigations, one source of destinations.
- *
- * A thumb-reachable bottom bar is right on a phone and wrong on a laptop, where
- * it strands the app's controls a thousand pixels below the thing you're
- * reading and leaves the whole left half of the window empty. Above `md` the
- * same destinations become a persistent left rail: always visible, labelled,
- * and next to the content instead of exiled from it.
- */
 export function NavBar() {
   const { pathname } = useLocation()
   const activePath = [
@@ -103,7 +100,7 @@ export function NavBar() {
           </div>
 
           <TabLink {...DESTINATIONS[2]} active={activePath === DESTINATIONS[2].to} />
-          <TabLink {...DESTINATIONS[3]} active={activePath === DESTINATIONS[3].to} />
+          <TabLink to="/budget" label="Budget" icon={BudgetIcon} active={pathname === '/budget'} />
         </div>
       </nav>
 

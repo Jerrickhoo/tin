@@ -29,6 +29,7 @@ import {
 } from '../../lib/schedule-operations'
 import {
   projectSchedules,
+  occurrenceFor,
   scheduleHeads,
   scheduleEvents,
   parseScheduleEvent,
@@ -56,6 +57,7 @@ type Review = {
   operation?: FinancialOperation
   voidGroup?: string
 }
+const isOutstanding = (item: DueItem) => !['paid', 'canceled', 'skipped'].includes(item.status)
 export function Upcoming() {
   const { hash } = useLocation()
   const { version, bump } = useLedger(),
@@ -70,6 +72,7 @@ export function Upcoming() {
     [review, setReview] = useState<Review | null>(null),
     [busy, setBusy] = useState(false),
     [legacy, setLegacy] = useState(false),
+    [adding, setAdding] = useState(false),
     [sync, setSync] = useState(getSyncSnapshot)
   useEffect(() => subscribeSync(() => setSync(getSyncSnapshot())), [])
   useEffect(() => {
@@ -141,11 +144,32 @@ export function Upcoming() {
     validMonth(linkedMonth) && linkedMonth > nextMonthKey(manilaMonthKey(now))
       ? linkedMonth
       : nextMonthKey(manilaMonthKey(now))
-  const items = projectSchedules(data.rows, data.audit, now, through),
-    heads = scheduleHeads(data.audit),
+  const heads = scheduleHeads(data.audit),
     definitions = [...heads.values()]
       .filter((e): e is ScheduleDefinition => e.type === 'schedule')
       .sort((a, b) => a.name.localeCompare(b.name) || a.schedule_id.localeCompare(b.schedule_id))
+  let items = projectSchedules(data.rows, data.audit, now, through)
+  // A new subscription can start beyond the normal two-month window.
+  // Extend only to the first unsaved bill if nothing nearer is still due.
+  if (!items.some((i) => isOutstanding(i) && i.occurrence.due_on.slice(0, 7) <= through)) {
+    let first: string | undefined
+    for (const d of definitions) {
+      if (d.kind !== 'subscription' || d.state !== 'active') continue
+      const start = d.cutover_on && d.cutover_on > d.start_on ? d.cutover_on : d.start_on
+      let month = [nextMonthKey(through), d.effective_month, start.slice(0, 7)].sort().at(-1)!
+      while (validMonth(month) && (!first || month < first)) {
+        const bill = occurrenceFor(d, month)
+        if (bill.due_on >= start && !heads.has(bill.key)) {
+          first = month
+          break
+        }
+        month = nextMonthKey(month)
+      }
+    }
+    if (first) items = projectSchedules(data.rows, data.audit, now, first)
+  }
+  const nextDue = items.find(isOutstanding)
+  const allocations = projectAllocationOccurrences(data.rows, data.audit, now)
   const payments = scheduleEvents(data.audit).filter((e) => e.type === 'payment')
   const stale =
     !sync.online ||
@@ -175,40 +199,71 @@ export function Upcoming() {
   }
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-5 py-8 md:px-8">
-      <h1 className="font-display text-[1rem]">Upcoming</h1>
-      <p className="text-sm text-ink-soft">
-        Reminders and plans. Money moves only when you confirm an actual payment. Dates use Manila
-        time. Reminders appear here while Tin is open.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Link className={button} to="/calendar">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="font-display text-[1rem]">Upcoming</h1>
+        <Link className="py-3 text-sm text-accent" to="/calendar">
           Calendar
         </Link>
-        <Link className={button} to="/debts">
-          Debts · Utang
-        </Link>
-        <button className={button} onClick={() => setEditing('subscription')}>
-          New subscription
-        </button>
-        <button className={button} onClick={() => setEditing('installment')}>
-          New installment plan
-        </button>
-        <button className={button} onClick={() => setLegacy((v) => !v)} aria-expanded={legacy}>
-          Legacy auto-post templates
-        </button>
       </div>
-      <ReminderQueue />
-      {stale && (
+      {nextDue && (
+        <Link
+          className="block space-y-2 border-y border-line py-4"
+          to={'#' + nextDue.occurrence.key}
+        >
+          <span className="flex flex-wrap justify-between gap-x-2 text-sm text-ink-soft">
+            <span>{dueLabel(nextDue.occurrence.due_on, now)}</span>
+            <span>{nextDue.occurrence.due_on}</span>
+          </span>
+          <strong className="block break-words text-lg">{nextDue.definition.name}</strong>
+          <span className="flex flex-wrap items-center justify-between gap-2 text-accent">
+            <span className="text-3xl font-semibold tabular-nums">
+              {formatPHP(nextDue.remaining)}
+            </span>
+            <span className="text-sm">Review ›</span>
+          </span>
+        </Link>
+      )}
+      <div className="space-y-2">
+        <button
+          className="min-h-12 w-full bg-accent text-sm font-semibold text-on-accent"
+          aria-expanded={adding}
+          onClick={() => setAdding(!adding)}
+        >
+          Add a bill
+        </button>
+        {adding && (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              className={button}
+              onClick={() => {
+                setAdding(false)
+                setEditing('subscription')
+              }}
+            >
+              New subscription
+            </button>
+            <button
+              className={button}
+              onClick={() => {
+                setAdding(false)
+                setEditing('installment')
+              }}
+            >
+              New installment plan
+            </button>
+          </div>
+        )}
+      </div>
+      {stale && definitions.length > 0 && (
         <p role="status" className="text-sm text-ink-soft">
-          Account funds are a device snapshot{' '}
-          {sync.online ? 'with pending or failed sync' : 'while offline'}. Affordability needs a
-          fresh sync.
+          {sync.online
+            ? 'A fresh sync is needed to check affordability.'
+            : 'Offline. Sync to check affordability.'}
         </p>
       )}
-      {!definitions.length && <p>No subscriptions or installment plans yet.</p>}
       {definitions.map((d) => {
         const due = items.filter((i) => i.definition.schedule_id === d.schedule_id),
-          open = due.filter((i) => !['paid', 'canceled', 'skipped'].includes(i.status)),
+          open = due.filter(isOutstanding),
           remaining = sumCentavos((d.kind === 'installment' ? due : open).map((i) => i.remaining)),
           paid = due.filter((i) => i.status === 'paid').length,
           partial = due.filter((i) => i.status === 'partial').length
@@ -254,10 +309,10 @@ export function Upcoming() {
             )}
             {due.map((item) => {
               const a = subscriptionAffordability(item, data.rows, data.audit, now, stale),
-                actionable = !['paid', 'canceled', 'skipped'].includes(item.status)
+                actionable = isOutstanding(item)
               return (
                 <details
-                  className="rounded-xl border border-line p-3"
+                  className="scroll-mt-16 rounded-xl border border-line p-3"
                   key={item.occurrence.key}
                   id={item.occurrence.key}
                   open={undefined}
@@ -409,21 +464,36 @@ export function Upcoming() {
           </section>
         )
       })}
-      <section className="card space-y-2 p-4">
-        <h2 className="font-semibold">Monthly goal allocations</h2>
-        {projectAllocationOccurrences(data.rows, data.audit, now).map((r) => (
-          <p key={r.key} className="text-sm">
-            {r.due} · goal allocation · {r.status} · {formatPHP(r.funded)} /{' '}
-            {formatPHP(r.requested)} ·{' '}
-            <Link className="text-accent underline" to={`/goals?envelope=${r.envelope}`}>
-              Open the same goal occurrence
-            </Link>
-          </p>
-        ))}
-        <Link to="/goals" className="text-sm text-accent underline">
+      <ReminderQueue />
+      <div className="flex flex-wrap justify-between gap-x-2 text-sm text-accent">
+        <Link className="py-3" to="/debts">
+          Debts · Utang
+        </Link>
+        <Link className="py-3" to="/goals">
           Goals & allocations
         </Link>
-      </section>
+      </div>
+      {allocations.length > 0 && (
+        <section className="card space-y-2 p-4">
+          <h2 className="font-semibold">Monthly goal allocations</h2>
+          {allocations.map((r) => (
+            <p key={r.key} className="text-sm">
+              {r.due} · goal allocation · {r.status} · {formatPHP(r.funded)} /{' '}
+              {formatPHP(r.requested)} ·{' '}
+              <Link className="text-accent underline" to={`/goals?envelope=${r.envelope}`}>
+                Open the same goal occurrence
+              </Link>
+            </p>
+          ))}
+        </section>
+      )}
+      <button
+        className="min-h-11 border-t border-line text-left text-sm text-ink-soft"
+        onClick={() => setLegacy((v) => !v)}
+        aria-expanded={legacy}
+      >
+        Legacy auto-post templates {legacy ? '−' : '+'}
+      </button>
       {legacy && (
         <LegacyRecurring
           convertedIds={new Set(definitions.map((d) => d.legacy_template_id))}

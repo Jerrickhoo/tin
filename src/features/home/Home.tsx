@@ -1,6 +1,7 @@
 import { SavingsTin, Wordmark } from '../../components/Tin'
 import { SpendingChart } from './SpendingChart'
-import { spendingDays, type SpendingDay } from '../../lib/spending-series'
+import type { EntryRow } from '../../lib/groups'
+import { AllowanceAmount } from '../budget/AllowanceAmount'
 import { errorMessage } from '../../lib/errors'
 import { ReminderHint } from '../recurring/Reminders'
 import { useReportingClock, useWeekStart } from '../../lib/reporting-clock'
@@ -136,7 +137,7 @@ export function Home() {
   const toast = useToast()
   const addSheet = useAddSheet()
   const navigate = useNavigate()
-  const [series, setSeries] = useState<SpendingDay[]>([])
+  const [series, setSeries] = useState<{ rows: EntryRow[]; asOf: Date } | null>(null)
   const [selected, setSelected] = useState('')
   const [cards, setCards] = useState<Card[] | null>(null)
   // Two different emptinesses, and they gate different things. `empty` is a
@@ -243,7 +244,7 @@ export function Home() {
             return [env.id, { ...config, days }]
           }),
         )
-        setSeries(spendingDays(posted, asOf))
+        setSeries({ rows: posted, asOf })
         setError(null)
         setCards(
           envs.map((env) => {
@@ -413,7 +414,7 @@ export function Home() {
           <span className="sr-only">Tin</span>
           <Wordmark />
         </h1>
-        <Link to="/calendar" className="calendar-button" aria-label="Open calendar">
+        <Link to="/calendar" className="calendar-button ml-auto" aria-label="Open calendar">
           {manilaDate.format(now)}
           <svg
             width="22"
@@ -427,6 +428,25 @@ export function Home() {
           >
             <rect x="3" y="5" width="18" height="16" rx="4" />
             <path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2" />
+          </svg>
+        </Link>
+        <Link
+          to="/settings"
+          aria-label="Settings"
+          className="flex size-11 items-center justify-center text-ink-soft md:hidden"
+        >
+          <svg
+            aria-hidden
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            fill="none"
+            strokeLinejoin="round"
+          >
+            <path d="m10 2-.6 2.4-2 .9-2.2-1.1-2 3.5 2 1.7v2.9l-2 1.8 2 3.5 2.2-.9 2 1.1L10 21h4l.6-3.2 2-1.1 2.2.9 2-3.5-2-1.8V9.4l2-1.7-2-3.5-2.2 1.1-2-.9L14 2Z" />
+            <circle cx="12" cy="11.5" r="3.3" />
           </svg>
         </Link>
       </header>
@@ -445,7 +465,7 @@ export function Home() {
       <ReminderHint />
       {cards && !error && (
         <>
-          {!empty && series.length > 0 && <SpendingChart days={series} />}
+          {!empty && series && <SpendingChart {...series} envelope={focused} />}
           <details className="balance-details">
             <summary className="flex items-center gap-3">
               <span className="mr-auto">Total balance</span>
@@ -963,11 +983,22 @@ function AllowanceCard({
               ))}
             </select>
           </label>
-          <p className="text-sm text-ink-soft">{rate ? 'Daily allowance' : 'Available balance'}</p>
-          <p className="allowance-number tabular-nums" data-long={money.length >= 9}>
-            {money.slice(0, -3)}
-            <span>{money.slice(-3)}</span>
-          </p>
+          {rate && card.availability ? (
+            <AllowanceAmount
+              availability={card.availability}
+              days={days}
+              rate={amount}
+              envelopeId={card.id}
+            />
+          ) : (
+            <>
+              <p className="text-sm text-ink-soft">Available balance</p>
+              <p className="allowance-number tabular-nums" data-long={money.length >= 9}>
+                {money.slice(0, -3)}
+                <span>{money.slice(-3)}</span>
+              </p>
+            </>
+          )}
           <p className="text-sm text-ink-soft">
             {days === 0 ? 'No days left' : rate && days + (days === 1 ? ' day left' : ' days left')}
           </p>
@@ -1039,7 +1070,7 @@ function AllowanceCard({
           Shortfall · {formatPHP(card.availability.shortfall)}
         </p>
       )}
-      {!!(card.availability?.held || card.availability?.reserved) && (
+      {!rate && !!(card.availability?.held || card.availability?.reserved) && (
         <p className="mt-2 text-xs text-ink-soft">Free excludes money held or reserved.</p>
       )}
     </section>

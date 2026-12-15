@@ -1035,6 +1035,18 @@ export function Settings() {
       {/* Order is by how often you come here for it, with the irreversible
           things last. Setup is the reason Settings gets opened; the danger zone
           is the reason it gets opened once. */}
+      <SettingsGroup title="Budget & goals">
+        <div className="settings-links grid gap-2 md:grid-cols-2">
+          <NavCard to="/budget" title="Budget planning" />
+          <NavCard to="/envelopes" title="Envelopes & categories" />
+          <NavCard to="/goals" title="Goals & allocations" />
+          <NavCard to="/recurring" title="Upcoming" />
+        </div>
+      </SettingsGroup>
+      <SettingsGroup title="Appearance" id="appearance">
+        <AppearanceSection />
+      </SettingsGroup>
+
       <SettingsGroup title="Setup">
         <ReminderPreferencesPanel />
         <label className="card block p-4 text-sm">
@@ -1055,11 +1067,7 @@ export function Settings() {
           <span className="mt-2 block text-xs text-ink-mute">Manila time</span>
         </label>
         <div className="settings-links grid gap-2 md:grid-cols-2">
-          <NavCard to="/envelopes" title="Envelopes & categories" />
           <OpeningBalancesCard />
-          <NavCard to="/budget" title="Budget planning" />
-          <NavCard to="/goals" title="Goals & allocations" />
-          <NavCard to="/recurring" title="Upcoming" />
           <NavCard to="/import" title="Import a statement" />
           <NavCard to="/split" title="Split playground" />
         </div>
@@ -1103,10 +1111,6 @@ export function Settings() {
         </section>
 
         <RestoreSection />
-      </SettingsGroup>
-
-      <SettingsGroup title="Appearance" id="appearance">
-        <AppearanceSection />
       </SettingsGroup>
 
       <SettingsGroup title="Updates">

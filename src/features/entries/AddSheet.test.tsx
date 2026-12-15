@@ -535,6 +535,29 @@ describe('AddSheet keypad (touch)', () => {
     expect(input.getAttribute('inputmode')).toBe('none')
   })
 
+  it('folds the expense keypad on Done or payment choice and keeps the amount editable', async () => {
+    const input = await openSheet()
+    const keypad = screen.getByRole('group', { name: 'Amount keypad' })
+    expect(
+      screen.getByRole('button', { name: 'Cash' }).compareDocumentPosition(keypad) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    tapKey('2')
+    tapKey('5')
+    tapKey('Done')
+    expect(screen.queryByRole('group', { name: 'Amount keypad' })).toBeNull()
+    tapKey('Edit amount')
+    expect(screen.getByRole('group', { name: 'Amount keypad' })).toBeTruthy()
+    tapKey('Online')
+    expect(input.value).toBe('25')
+    expect(screen.queryByRole('group', { name: 'Amount keypad' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Food' }) as HTMLButtonElement).disabled).toBe(false)
+    const details = screen.getByLabelText('Note').closest('details')!
+    expect(details.open).toBe(false)
+    fireEvent.click(details.querySelector('summary')!)
+    expect(details.open).toBe(true)
+  })
+
   it('types at the caret, not at the end', async () => {
     // The bug the whole caret API exists for. With no OS keyboard, tapping into
     // the number is the ONLY way to reach a digit in the middle of it.

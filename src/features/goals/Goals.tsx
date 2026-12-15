@@ -163,18 +163,15 @@ export function Goals() {
     })
   return (
     <main className="mx-auto w-full max-w-sm space-y-5 px-5 py-7 md:max-w-4xl md:px-8 md:py-10">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-lg">Goals & allocations</h1>
-          <p className="mt-2 text-sm text-ink-soft">Set money aside inside an envelope.</p>
-        </div>
-        <Link className={button} to="/envelopes">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-lg">Goals</h1>
+        <Link className="py-3 text-sm text-accent" to="/envelopes">
           Envelopes
         </Link>
       </header>
-      <section className="card space-y-3 p-4">
+      <section className="space-y-3">
         <label className="block text-sm">
-          Parent envelope
+          Envelope
           <select
             className={field}
             value={envelope?.id ?? ''}
@@ -188,166 +185,186 @@ export function Goals() {
             ))}
           </select>
         </label>
-        {a && (
-          <>
-            <dl className="grid grid-cols-2 gap-3 text-sm">
-              <div>
-                <dt className="text-ink-soft">Envelope total</dt>
-                <dd className="font-semibold">{formatPHP(a.balance)}</dd>
-              </div>
-              <div>
-                <dt className="text-ink-soft">Free now</dt>
-                <dd className="font-semibold">{formatPHP(a.available)}</dd>
-              </div>
-              <div>
-                <dt className="text-ink-soft">Reserved for goals and payments</dt>
-                <dd>{formatPHP(a.reserved ?? 0)}</dd>
-              </div>
-              <div>
-                <dt className="text-ink-soft">Future budget holds</dt>
-                <dd>{formatPHP(a.held)}</dd>
-              </div>
-            </dl>
-            <p className="text-xs text-ink-soft">
-              Goal and payment reservations are part of the envelope total. Future goal allocations
-              stay inside their future budget hold until that month.
-            </p>
-            <p className="text-sm">
-              {rate === null
-                ? 'No spending days remaining.'
-                : `${formatPHP(a.available)} free ÷ ${days} remaining days = ${formatPHP(rate)}/day.`}
-            </p>
-            {a.shortfall > 0 && (
-              <p className="text-sm text-neg" role="status">
-                Funding shortfall: {formatPHP(a.shortfall)}. Actual spending stays recorded;
-                reservations are underfunded.
-              </p>
-            )}
-          </>
+        {a && a.shortfall > 0 && (
+          <p className="text-sm text-neg" role="status">
+            Funding shortfall: {formatPHP(a.shortfall)}. Actual spending stays recorded;
+            reservations are underfunded.
+          </p>
         )}
         {envelope?.archived_at && (
           <p className="text-sm text-warn">
             Archived parent · release funds or close goals here. New reservations are unavailable.
           </p>
         )}
-        <Link
-          className="inline-block min-h-11 py-3 text-sm text-accent underline"
-          to={`/budget?envelope=${envelope?.id ?? ''}`}
-        >
-          Budget & spending days →
-        </Link>
       </section>
       {envelope && (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">Child goals</h2>
+            <h2 className="font-semibold">{goals.length ? 'Progress' : 'Set a target'}</h2>
             <button
-              className={button}
+              className="min-h-11 bg-accent px-4 text-sm font-semibold text-on-accent disabled:opacity-50"
               disabled={!!envelope.archived_at}
               onClick={() => setEditing('new')}
             >
               New goal
             </button>
           </div>
-          {!goals.length && (
+          {!goals.length && !envelope.archived_at && (
             <p className="text-sm text-ink-soft">
-              Create a watch goal in Wants or a savings goal. Existing money stays free until you
-              review an allocation.
+              Choose what you’re saving for in {envelope.name}.
             </p>
           )}
-          {goals.map((g) => (
-            <article className="card min-w-0 space-y-3 p-4" key={g.goal.goal_id}>
-              <div>
-                <h3 className="break-words font-semibold">{g.goal.name}</h3>
-                <p className="text-sm text-ink-soft">
-                  {g.goal.state} · {g.goal.mode === 'one_time' ? 'One-time' : 'Ongoing'} · target{' '}
-                  {formatPHP(g.goal.target_centavos)}
-                  {g.goal.deadline ? ` · by ${g.goal.deadline}` : ''}
+          {goals.map((g) => {
+            const progress = Math.min(
+              g.goal.target_centavos,
+              sumCentavos([g.reserved, g.future, g.spent]),
+            )
+            return (
+              <article className="card min-w-0 space-y-3 p-4" key={g.goal.goal_id}>
+                <div>
+                  <div className="flex justify-between gap-3">
+                    <h3 className="break-words font-semibold">{g.goal.name}</h3>
+                    <span className="font-semibold text-accent tabular-nums">
+                      {Math.floor((100 * progress) / g.goal.target_centavos)}%
+                    </span>
+                  </div>
+                  <p className="text-sm text-ink-soft">
+                    {g.goal.state} · {g.goal.mode === 'one_time' ? 'One-time' : 'Ongoing'} · target{' '}
+                    {formatPHP(g.goal.target_centavos)}
+                    {g.goal.deadline ? ` · by ${g.goal.deadline}` : ''}
+                  </p>
+                </div>
+                <progress
+                  className="goal-progress block h-2 w-full"
+                  max={g.goal.target_centavos}
+                  value={progress}
+                  aria-label={`${g.goal.name} progress`}
+                />
+                <p className="text-sm">
+                  Reserved {formatPHP(g.reserved)} · purchased {formatPHP(g.spent)}
+                  {g.future ? ` · future ${formatPHP(g.future)}` : ''}
                 </p>
-              </div>
-              <p className="text-sm">
-                Reserved {formatPHP(g.reserved)} · purchased {formatPHP(g.spent)}
-                {g.future ? ` · future ${formatPHP(g.future)}` : ''}
-              </p>
-              <progress
-                className="h-2 w-full accent-accent"
-                max={g.goal.target_centavos}
-                value={Math.min(
-                  g.goal.target_centavos,
-                  sumCentavos([g.reserved, g.future, g.spent]),
-                )}
-                aria-label={`${g.goal.name} progress`}
-              />
-              {g.goal.mode === 'one_time' &&
-                g.remainingTarget === 0 &&
-                !['closed', 'archived'].includes(g.goal.state) && (
-                  <p className="text-sm text-accent">
-                    Target reached. Hold these funds, release them, or close the goal below.
+                {g.goal.mode === 'one_time' &&
+                  g.remainingTarget === 0 &&
+                  !['closed', 'archived'].includes(g.goal.state) && (
+                    <p className="text-sm text-accent">
+                      Target reached. Hold these funds, release them, or close the goal below.
+                    </p>
+                  )}
+                {g.shortfall > 0 && (
+                  <p className="text-sm text-warn">
+                    Goal funding shortfall: {formatPHP(g.shortfall)}. A funding receipt may have
+                    been corrected or voided.
                   </p>
                 )}
-              {g.shortfall > 0 && (
-                <p className="text-sm text-warn">
-                  Goal funding shortfall: {formatPHP(g.shortfall)}. A funding receipt may have been
-                  corrected or voided.
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {g.goal.state === 'active' && !envelope.archived_at && (
-                  <button
-                    className={button}
-                    onClick={() => setAction({ balance: g, mode: 'reserve' })}
-                  >
-                    Add funds
-                  </button>
-                )}
-                {g.reserved > 0 && (
-                  <button
-                    className={button}
-                    onClick={() => setAction({ balance: g, mode: 'release' })}
-                  >
-                    Release funds
-                  </button>
-                )}
-                {['active', 'held'].includes(g.goal.state) && !envelope.archived_at && (
-                  <button
-                    className={button}
-                    onClick={() => setAction({ balance: g, mode: 'purchase' })}
-                  >
-                    Purchase from goal
-                  </button>
-                )}
-                {['active', 'held'].includes(g.goal.state) && (
-                  <>
-                    <button className={button} onClick={() => setEditing(g.goal)}>
-                      Edit goal
-                    </button>
+                <div className="flex flex-wrap gap-2 empty:hidden">
+                  {g.goal.state === 'active' && !envelope.archived_at && (
                     <button
                       className={button}
-                      onClick={() =>
-                        changeState(g.goal, g.goal.state === 'held' ? 'active' : 'held')
-                      }
+                      onClick={() => setAction({ balance: g, mode: 'reserve' })}
                     >
-                      {g.goal.state === 'held' ? 'Resume funding' : 'Hold funds'}
+                      Add funds
                     </button>
-                    <button className={button} onClick={() => changeState(g.goal, 'closed')}>
-                      Close & release
+                  )}
+                  {g.reserved > 0 && (
+                    <button
+                      className={button}
+                      onClick={() => setAction({ balance: g, mode: 'release' })}
+                    >
+                      Release funds
                     </button>
-                  </>
-                )}
+                  )}
+                  {['active', 'held'].includes(g.goal.state) && !envelope.archived_at && (
+                    <button
+                      className={button}
+                      onClick={() => setAction({ balance: g, mode: 'purchase' })}
+                    >
+                      Purchase from goal
+                    </button>
+                  )}
+                </div>
                 {g.goal.state !== 'archived' && (
-                  <button className={button} onClick={() => changeState(g.goal, 'archived')}>
-                    Archive & release
-                  </button>
+                  <details>
+                    <summary className="min-h-11 cursor-pointer py-3 text-sm text-ink-soft">
+                      Manage goal
+                    </summary>
+                    <div className="flex flex-wrap gap-2">
+                      {['active', 'held'].includes(g.goal.state) && (
+                        <>
+                          <button className={button} onClick={() => setEditing(g.goal)}>
+                            Edit goal
+                          </button>
+                          <button
+                            className={button}
+                            onClick={() =>
+                              changeState(g.goal, g.goal.state === 'held' ? 'active' : 'held')
+                            }
+                          >
+                            {g.goal.state === 'held' ? 'Resume funding' : 'Hold funds'}
+                          </button>
+                          <button className={button} onClick={() => changeState(g.goal, 'closed')}>
+                            Close & release
+                          </button>
+                        </>
+                      )}
+                      <button className={button} onClick={() => changeState(g.goal, 'archived')}>
+                        Archive & release
+                      </button>
+                    </div>
+                  </details>
                 )}
-              </div>
-            </article>
-          ))}
+              </article>
+            )
+          })}
         </section>
       )}
+      {a && (
+        <details className="card px-4 py-2 open:space-y-3">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">
+            Envelope balance & daily allowance
+          </summary>
+          <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <dt className="text-ink-soft">Envelope total</dt>
+              <dd className="font-semibold">{formatPHP(a.balance)}</dd>
+            </div>
+            <div>
+              <dt className="text-ink-soft">Free now</dt>
+              <dd className="font-semibold">{formatPHP(a.available)}</dd>
+            </div>
+            <div>
+              <dt className="text-ink-soft">Reserved for goals and payments</dt>
+              <dd>{formatPHP(a.reserved ?? 0)}</dd>
+            </div>
+            <div>
+              <dt className="text-ink-soft">Future budget holds</dt>
+              <dd>{formatPHP(a.held)}</dd>
+            </div>
+          </dl>
+          <p className="text-xs text-ink-soft">
+            Goal and payment reservations are part of the envelope total. Future goal allocations
+            stay inside their future budget hold until that month.
+          </p>
+          <p className="text-sm">
+            {rate === null
+              ? 'No spending days remaining.'
+              : `${formatPHP(a.available)} free ÷ ${days} remaining days = ${formatPHP(rate)}/day.`}
+          </p>
+          <Link
+            className="inline-block min-h-11 py-3 text-sm text-accent underline"
+            to={`/budget?envelope=${envelope?.id ?? ''}`}
+          >
+            Budget & spending days →
+          </Link>
+        </details>
+      )}
+
       {envelope && !envelope.archived_at && (
         <>
-          <section className="card space-y-3 p-4">
-            <h2 className="font-semibold">Split new parent income</h2>
+          <details className="card px-4 py-2 open:space-y-3">
+            <summary className="min-h-11 cursor-pointer py-3 font-semibold">
+              Split new parent income
+            </summary>
             <p className="text-sm text-ink-soft">
               The parent split happens first. These percentages apply only to new income allocated
               here. Completed one-time goals overflow to free money. Future income keeps the version
@@ -360,9 +377,11 @@ export function Goals() {
               initial={rule}
               onReview={setReview}
             />
-          </section>
-          <section className="card space-y-4 p-4">
-            <h2 className="font-semibold">Monthly allocation rules</h2>
+          </details>
+          <details className="card px-4 py-2 open:space-y-4">
+            <summary className="min-h-11 cursor-pointer py-3 font-semibold">
+              Monthly allocation rules
+            </summary>
             <p className="text-sm text-ink-soft">
               Review each month before reserving money. A rule moves no cash and places no
               investment order. Missed months are never funded automatically.
@@ -467,12 +486,14 @@ export function Goals() {
             >
               Review previous month →
             </Link>
-          </section>
+          </details>
         </>
       )}
       {heads.some((e) => e.type === 'capture' && e.envelope_id === envelope?.id) && (
-        <section className="card space-y-3 p-4">
-          <h2 className="font-semibold">Captured income allocations</h2>
+        <details className="card px-4 py-2 open:space-y-3">
+          <summary className="min-h-11 cursor-pointer py-3 font-semibold">
+            Captured income allocations
+          </summary>
           {heads
             .filter((e) => e.type === 'capture' && e.envelope_id === envelope?.id)
             .map(
@@ -516,7 +537,7 @@ export function Goals() {
                   </article>
                 ),
             )}
-        </section>
+        </details>
       )}
       <details className="card p-4">
         <summary className="cursor-pointer font-semibold">Goal activity & audit</summary>
@@ -640,7 +661,7 @@ function GoalForm({
   }
   return (
     <form className="space-y-4" onSubmit={submit}>
-      <h2 className="font-semibold">{initial ? 'Edit goal' : 'New child goal'}</h2>
+      <h2 className="font-semibold">{initial ? 'Edit goal' : 'New goal'}</h2>
       <label className="block text-sm">
         Goal name
         <input

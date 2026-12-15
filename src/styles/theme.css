@@ -283,6 +283,87 @@
   --color-needs: #ffbd58;
   --color-savings: #79dbb2;
   --color-wants: #b3a2ff;
+}
+
+[data-theme='sea-glass'] {
+  --color-base: #081819;
+  --color-surface: #112728;
+  --color-raised: #1b3435;
+  --color-line: #324e50;
+  --color-ink: #edfaf6;
+  --color-ink-soft: #c3deda;
+  --color-ink-mute: #91b4b3;
+  --color-accent: #58e3cc;
+  --color-on-accent: #052b26;
+  --color-pos: #b8e588;
+  --color-neg: #ff998a;
+  --color-warn: #f6cc81;
+  --color-needs: #58e3cc;
+  --color-savings: #b8e588;
+  --color-wants: #a5b5ff;
+}
+
+[data-theme='iris'] {
+  --color-base: #0c1021;
+  --color-surface: #161b33;
+  --color-raised: #212945;
+  --color-line: #343e64;
+  --color-ink: #f2f4ff;
+  --color-ink-soft: #cbd2ee;
+  --color-ink-mute: #a0acce;
+  --color-accent: #a0aaff;
+  --color-on-accent: #121945;
+  --color-pos: #6ddac7;
+  --color-neg: #ff99a5;
+  --color-warn: #ffda8c;
+  --color-needs: #a0aaff;
+  --color-savings: #6ddac7;
+  --color-wants: #d8a7fa;
+}
+
+[data-theme='port'] {
+  --color-base: #210e19;
+  --color-surface: #311924;
+  --color-raised: #402232;
+  --color-line: #59354a;
+  --color-ink: #fff1ed;
+  --color-ink-soft: #eecfcf;
+  --color-ink-mute: #c4a1b1;
+  --color-accent: #ffd796;
+  --color-on-accent: #361b15;
+  --color-pos: #8ae0c3;
+  --color-neg: #ff91aa;
+  --color-warn: #ffb795;
+  --color-needs: #ffd796;
+  --color-savings: #8ae0c3;
+  --color-wants: #ceb0fa;
+}
+
+[data-theme='citron'] {
+  --color-base: #101211;
+  --color-surface: #1c1f1e;
+  --color-raised: #272b29;
+  --color-line: #3c423f;
+  --color-ink: #f4f7ec;
+  --color-ink-soft: #d0d6cc;
+  --color-ink-mute: #a6aea5;
+  --color-accent: #cbf563;
+  --color-on-accent: #1c2805;
+  --color-pos: #61dfc1;
+  --color-neg: #ff947f;
+  --color-warn: #fcc06f;
+  --color-needs: #cbf563;
+  --color-savings: #61dfc1;
+  --color-wants: #9fbbff;
+}
+
+:is(
+  [data-theme='amber'],
+  [data-theme='sea-glass'],
+  [data-theme='iris'],
+  [data-theme='port'],
+  [data-theme='citron']
+) {
   --add-background: var(--color-accent);
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
   --font-display: var(--font-sans);

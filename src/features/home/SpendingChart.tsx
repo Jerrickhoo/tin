@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { runningSpend, type SpendingDay } from '../../lib/spending-series'
+import { runningSpend, spendingDays } from '../../lib/spending-series'
+import type { EntryRow } from '../../lib/groups'
 import { formatPHP } from '../../lib/money'
 
 const shortDate = new Intl.DateTimeFormat('en-PH', {
@@ -10,7 +11,22 @@ const shortDate = new Intl.DateTimeFormat('en-PH', {
 })
 const dateLabel = (key: string) => shortDate.format(new Date(key + 'T00:00:00+08:00'))
 
-export function SpendingChart({ days }: { days: SpendingDay[] }) {
+export function SpendingChart({
+  rows,
+  asOf,
+  envelope,
+}: {
+  rows: EntryRow[]
+  asOf: Date
+  envelope?: { id: string; name: string }
+}) {
+  const [scoped, setScoped] = useState(false)
+  const envelopeId = scoped ? envelope?.id : undefined
+  const days = useMemo(
+    () =>
+      spendingDays(envelopeId ? rows.filter((row) => row.envelope_id === envelopeId) : rows, asOf),
+    [rows, asOf, envelopeId],
+  )
   const id = useId()
   const [period, setPeriod] = useState('7D')
   const [picked, setPicked] = useState<string | null>(null)
@@ -37,26 +53,26 @@ export function SpendingChart({ days }: { days: SpendingDay[] }) {
     <section className="spending-chart" aria-label="Net spending">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <h2 className="font-semibold">Net spending</h2>
-        <div className="periods" role="group" aria-label="Spending period">
-          {['7D', '30D', 'Month'].map((p) => (
-            <button
-              key={p}
-              type="button"
-              aria-pressed={period === p}
-              onClick={() => {
-                setPeriod(p)
-                setPicked(null)
-              }}
-            >
-              {p}
+        {envelope && (
+          <div className="periods min-w-0 gap-1" role="group" aria-label="Spending envelope">
+            <button type="button" aria-pressed={!scoped} onClick={() => setScoped(false)}>
+              All
             </button>
-          ))}
-        </div>
+            <button
+              type="button"
+              className="max-w-40 truncate"
+              aria-pressed={scoped}
+              onClick={() => setScoped(true)}
+            >
+              {envelope.name}
+            </button>
+          </div>
+        )}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <Link
           to="/history"
-          state={{ from, to }}
+          state={envelopeId ? { from, to, envelopeIds: [envelopeId] } : { from, to }}
           className="flex min-h-11 items-center gap-2"
           aria-label={
             (active ? 'Day’s entries' : 'View entries') +
@@ -79,6 +95,23 @@ export function SpendingChart({ days }: { days: SpendingDay[] }) {
             <path d="m5 2 5 5-5 5" />
           </svg>
         </Link>
+        <div className="periods" role="group" aria-label="Spending period">
+          {['7D', '30D', 'Month'].map((p) => (
+            <button
+              key={p}
+              type="button"
+              aria-pressed={period === p}
+              onClick={() => {
+                setPeriod(p)
+                setPicked(null)
+              }}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex justify-end">
         {active ? (
           <button
             className="flex min-h-11 items-center gap-2 text-sm text-accent"
