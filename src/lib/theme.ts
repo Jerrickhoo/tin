@@ -1,17 +1,17 @@
 import { THEME_KEY } from './local-keys'
 
 export const THEME_PRESETS = [
+  { id: 'amber', name: 'Amber', description: 'Warm gold on near-black' },
   { id: 'plum', name: 'Pixel Plum', description: 'The original cozy purple' },
   { id: 'ocean', name: 'Ocean', description: 'Cool blues, clear skies' },
   { id: 'forest', name: 'Forest', description: 'A little evergreen calm' },
   { id: 'rose', name: 'Rose', description: 'Soft pink after sunset' },
-  { id: 'amber', name: 'Amber', description: 'Warm golden hour' },
   { id: 'daylight', name: 'Daylight', description: 'Light, warm, and airy' },
   { id: 'neo-pop', name: 'Neo Pop', description: 'Bold type, bright colors, playful depth' },
 ] as const
 
 export type Theme = (typeof THEME_PRESETS)[number]['id']
-const DEFAULT_THEME: Theme = 'plum'
+const DEFAULT_THEME: Theme = 'amber'
 const THEME_CHANGED = 'tin:theme-changed'
 
 function isTheme(value: unknown): value is Theme {

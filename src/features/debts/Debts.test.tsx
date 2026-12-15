@@ -222,16 +222,16 @@ it('suppresses seen hints and persists snooze/dismiss/disable across reopen with
   fireEvent.click(screen.getByRole('button', { name: 'Show again' }))
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss this stage' }))
   expect(screen.getByText('No reminders to show.')).toBeDefined()
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Enable in-app reminders' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'In-app reminders' }))
   expect(await screen.findByText(/Reminders are disabled/)).toBeDefined()
   expect(await readDebtSnapshot()).toEqual(before)
   expect(await db.outbox.count()).toBe(0)
   view.unmount()
   await openForUser('another-person')
   open('/recurring', true)
-  await screen.findByRole('checkbox', { name: 'Enable in-app reminders' })
+  await screen.findByRole('checkbox', { name: 'In-app reminders' })
   expect(
-    (screen.getByRole('checkbox', { name: 'Enable in-app reminders' }) as HTMLInputElement).checked,
+    (screen.getByRole('checkbox', { name: 'In-app reminders' }) as HTMLInputElement).checked,
   ).toBe(true)
   expect(screen.queryByText('Owed to me · Sam')).toBeNull()
 })

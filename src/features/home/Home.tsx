@@ -1,3 +1,6 @@
+import { SavingsTin, Wordmark } from '../../components/Tin'
+import { SpendingChart } from './SpendingChart'
+import { spendingDays, type SpendingDay } from '../../lib/spending-series'
 import { errorMessage } from '../../lib/errors'
 import { ReminderHint } from '../recurring/Reminders'
 import { useReportingClock, useWeekStart } from '../../lib/reporting-clock'
@@ -61,9 +64,8 @@ interface Card extends Envelope {
 
 const manilaDate = new Intl.DateTimeFormat('en-PH', {
   timeZone: 'Asia/Manila',
-  weekday: 'long',
   day: 'numeric',
-  month: 'long',
+  month: 'short',
 })
 
 /** Weekday of a day key, for naming the gap a save would repair. */
@@ -125,13 +127,6 @@ function writeOpeningSkipped(): void {
   }
 }
 
-function greeting(hour: number): string {
-  if (hour < 5) return 'Still up'
-  if (hour < 12) return 'Good morning'
-  if (hour < 18) return 'Good afternoon'
-  return 'Good evening'
-}
-
 export function Home() {
   const [checking, setChecking] = useState(false)
   const reportingNow = useReportingClock(),
@@ -141,6 +136,8 @@ export function Home() {
   const toast = useToast()
   const addSheet = useAddSheet()
   const navigate = useNavigate()
+  const [series, setSeries] = useState<SpendingDay[]>([])
+  const [selected, setSelected] = useState('')
   const [cards, setCards] = useState<Card[] | null>(null)
   // Two different emptinesses, and they gate different things. `empty` is a
   // ledger with nothing on it at all, which is the only state where the evening
@@ -231,21 +228,32 @@ export function Home() {
           budget.envelopes.map((e) => e.id),
           actualRows,
         )
+        const posted = recent.filter((r) => Date.parse(r.occurred_at) <= asOf.getTime())
+        // Shared by the daily allowance and the bar's mark, so both run on the
+        // same days — including an envelope set to weekdays only.
+        const schedules = new Map(
+          envs.map((env) => {
+            const config = scheduleFor(budgetAudit, env.id, reportingDay.slice(0, 7))
+            const days = selectedDays(
+              reportingDay.slice(0, 7),
+              reportingDay,
+              config.schedule,
+              config.monthConfig,
+            )
+            return [env.id, { ...config, days }]
+          }),
+        )
+        setSeries(spendingDays(posted, asOf))
         setError(null)
         setCards(
           envs.map((env) => {
             const availability = envelopeAvailability(allEntries, budgetAudit, env.id, asOf)
-            const config = scheduleFor(budgetAudit, env.id, reportingDay.slice(0, 7))
+            const config = schedules.get(env.id)!
             return {
               ...env,
               balanceCentavos: balances.get(env.id) ?? 0,
               availability,
-              spendingDays: selectedDays(
-                reportingDay.slice(0, 7),
-                reportingDay,
-                config.schedule,
-                config.monthConfig,
-              ).remaining,
+              spendingDays: config.days.remaining,
               selectedSchedule:
                 !!config.schedule &&
                 (config.schedule.weekdays !== null ||
@@ -265,19 +273,24 @@ export function Home() {
         setLoggedDays(loggedDayCount(recent))
         const todayKey = reportingDay
         setStrip(loggingStrip(recent, checkIns))
-        setTodayCentavos(spentOnDay(recent, todayKey))
+        setTodayCentavos(spentOnDay(posted, todayKey))
         // Sixth use of the same 13-month window, also free.
-        setWeekCentavos(spentInRange(recent, manilaWeekStart(todayKey, weekStart), todayKey))
+        setWeekCentavos(spentInRange(posted, manilaWeekStart(todayKey, weekStart), todayKey))
         // Same window, third use — the per-envelope daily allowance. Free.
-        setSpentToday(spentTodayByEnvelope(recent, todayKey))
-        // Fourth use, also free: each envelope's run since its last top-up.
-        // The 13-month window is what lets the anchor reach back past the 1st
-        // when this month has had no income yet.
+        setSpentToday(spentTodayByEnvelope(posted, todayKey))
+        // Fourth use, also free: each envelope's month so far. The wider window
+        // is what lets it tell a spending envelope from an untouched one.
         setPaces(
           new Map(
             envs.map((env) => [
               env.id,
-              envelopePace(recent, env.id, balances.get(env.id) ?? 0, todayKey),
+              envelopePace(
+                posted,
+                env.id,
+                balances.get(env.id) ?? 0,
+                todayKey,
+                schedules.get(env.id)!.days,
+              ),
             ]),
           ),
         )
@@ -368,13 +381,11 @@ export function Home() {
   // summed into one "safe to spend" figure — see lib/allowance.ts: with no flag
   // marking which envelope is savings, an aggregate would quietly invite you to
   // spend the savings envelope.
-  //
-  // Stated ONCE, up in the hero, rather than on each card. It is the same
-  // number for all three, so "for the 27 days left" used to render three times
-  // identically on the screen you read ten times a day — the clutter was the
-  // repetition, not the wording.
   const daysLeft = daysRemainingInMonth(manilaDayKey(now))
-  const daysLeftLabel = daysLeft === 1 ? 'last day of the month' : `${daysLeft} days left`
+  const focused =
+    cards?.find((c) => c.id === selected) ??
+    cards?.find((c) => c.selectedSchedule || paces.get(c.id)?.hasSpending) ??
+    cards?.[0]
   const backupReminder = exportReminderStatus(getLastExport(), now)
   const offerOpening = shouldOfferOpeningBalances({
     hasOpeningBalances: !needsOpening,
@@ -397,83 +408,70 @@ export function Home() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col gap-4 px-5 py-7 md:max-w-4xl md:gap-5 md:px-8 md:py-10">
-      <ReminderHint />
-      <header className="flex items-baseline justify-between">
-        <p className="text-sm text-ink-mute">{manilaDate.format(now)}</p>
-        <p className="text-sm text-ink-mute">{greeting(manilaHour(now))}</p>
-      </header>
-
-      {/* The hero: one number, big enough to read at arm's length. This is the
-          10×/day glance. */}
-      <section className="balance-hero card overflow-hidden px-5 py-6 md:px-8 md:py-9">
-        <TinJar />
-        <div className="relative">
-          <p className="font-display text-[0.625rem] text-ink-soft">IN THE TIN</p>
-          {/* `tabular-nums` pulls this into the numeric font (see theme.css) —
-              a pixel face cannot separate 6/8/5 at a glance, and this is the
-              number the whole app exists to show. It also means the ₱ and the
-              digits finally come from one family.
-              `tracking-tight` dropped: negative tracking collides the stems of
-              a fixed-grid face. */}
-          <p
-            className={`mt-2 text-[2.5rem] leading-none font-bold tabular-nums md:text-[3.5rem] ${
-              total < 0 ? 'text-neg' : 'text-ink'
-            }`}
+      <header className="home-heading">
+        <h1>
+          <span className="sr-only">Tin</span>
+          <Wordmark />
+        </h1>
+        <Link to="/calendar" className="calendar-button" aria-label="Open calendar">
+          {manilaDate.format(now)}
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            aria-hidden
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
           >
-            {cards ? formatPHP(total) : '—'}
-            {/* The cursor blinks only while something is actually still coming.
-                Left running on a failed read it was the screen's one moving
-                part insisting on progress that had already stopped. */}
-            {!cards && !error && <span className="blink text-accent">_</span>}
-          </p>
-          <p className="mt-2 text-xs text-ink-mute">
-            {cards ? (
-              <>
-                across {cards.length} envelope{cards.length === 1 ? '' : 's'}
-                <span className="mx-1.5 opacity-50">·</span>
-                {daysLeftLabel}
-              </>
-            ) : error ? (
-              <span className="text-neg">couldn't open the tin</span>
-            ) : (
-              'opening the tin…'
-            )}
-          </p>
-          {/* NOT "in archived envelopes". Nothing in the app can archive an
-              envelope, so the only way this line ships today is the other one:
-              sync pulls entries before it pulls envelopes, so a fresh device can
-              briefly hold money whose envelope the mirror has not seen yet.
-              Calling that "archived" is a confident wrong answer. */}
-          {cards && offCardCentavos !== 0 && (
-            <p className="mt-1 text-xs text-ink-mute">
-              includes {formatPHP(offCardCentavos)} in envelopes not listed here
-            </p>
-          )}
-          {/* Today's spend, under the balance rather than on its own card: the
-              two numbers answer one question together ("how am I doing right
-              now?") and splitting them across cards would make you look twice.
-              Hidden at zero — "spent today ₱0.00" before you have bought
-              anything reads as a scolding, not a fact. */}
-          {/* The week rides on the same line as the day, because the two are one
-              question asked at two horizons and splitting them would make you
-              look twice. Both hidden at zero — "spent today ₱0.00" before you
-              have bought anything reads as a scolding — and the week is dropped
-              when it equals the day, since on a quiet week that would print the
-              same number twice with two different labels. */}
-          {cards && (
-            <p className="mt-2 text-xs text-ink-soft tabular-nums">
-              <span className="text-ink-mute">net spending today </span>
-              {formatPHP(todayCentavos)}
-              <span className="mx-1.5 text-ink-mute opacity-50">·</span>
-              <span className="text-ink-mute">this week </span>
-              <Link to="/history" state={{ period: 'this-week' }} className="text-accent">
-                {formatPHP(weekCentavos)}
+            <rect x="3" y="5" width="18" height="16" rx="4" />
+            <path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2" />
+          </svg>
+        </Link>
+      </header>
+      {focused && cards && !error && (
+        <AllowanceCard
+          card={focused}
+          cards={cards}
+          pace={paces.get(focused.id)}
+          daysLeft={daysLeft}
+          onSelect={setSelected}
+          today={reportingDay}
+          spent={spentToday.get(focused.id) ?? 0}
+        />
+      )}
+      {!cards && !error && <p role="status">Loading your budget…</p>}
+      <ReminderHint />
+      {cards && !error && (
+        <>
+          {!empty && series.length > 0 && <SpendingChart days={series} />}
+          <details className="balance-details">
+            <summary className="flex items-center gap-3">
+              <span className="mr-auto">Total balance</span>
+              <strong className={total < 0 ? 'text-neg' : ''}>{formatPHP(total)}</strong>
+            </summary>
+            <section className="money-snapshot" aria-label="All envelopes">
+              <Link to="/history" state={{ from: reportingDay, to: reportingDay }}>
+                <span>Net today</span>
+                <strong>{formatPHP(todayCentavos)}</strong>
               </Link>
-            </p>
-          )}
-          {strip && <LoggingStrip days={strip} streak={streak} />}
-        </div>
-      </section>
+              <Link to="/history" state={{ period: 'this-week' }}>
+                <span>Net this week</span>
+                <strong>{formatPHP(weekCentavos)}</strong>
+              </Link>
+              <a href="#accounts" className="flex items-center text-sm text-accent">
+                Accounts
+              </a>
+            </section>
+            {offCardCentavos !== 0 && (
+              <p className="mb-3 text-xs text-ink-mute">
+                Includes {formatPHP(offCardCentavos)} in other envelopes.
+              </p>
+            )}
+          </details>
+        </>
+      )}
 
       {error && (
         <section className="card border-neg/40 bg-neg/10 px-4 py-3.5">
@@ -543,18 +541,15 @@ export function Home() {
           was made permanent in the first place was that closing it left the
           sheet with no door at all. */}
       {offerOpening && cards && (
-        <section className="card border-accent/50 px-4 py-3.5">
+        <section className="flex items-center justify-between gap-2 border-y border-line">
           <button
             type="button"
             onClick={() => setOpeningOpen(true)}
-            className="w-full text-left"
+            className="min-h-11 flex-1 text-left"
             aria-label="Record opening balances"
           >
             <p className="font-display text-[0.625rem] leading-relaxed text-accent">
-              START FROM THE TRUTH →
-            </p>
-            <p className="mt-0.5 text-sm text-ink-soft">
-              Tell Tin what's already in your GCash, split across envelopes.
+              Set opening balances
             </p>
           </button>
           <button
@@ -563,52 +558,35 @@ export function Home() {
               writeOpeningSkipped()
               setOpeningSkipped(true)
             }}
-            className="mt-2.5 text-xs text-ink-mute underline underline-offset-2"
+            className="min-h-11 min-w-11 text-sm text-ink-mute"
           >
-            Skip — my balances are already right
+            Skip
           </button>
         </section>
       )}
 
       {empty && (
-        <section className="card border-accent/40 px-4 py-3.5">
-          <h2 className="font-display text-[0.625rem] leading-relaxed text-accent">
-            FIRST RUN: HOW TIN WORKS
-          </h2>
-          <p className="mt-1.5 text-sm text-ink-soft">
-            Start with your 70/20/10 split, then use categories to keep spending tidy. The Add entry
-            button is the main doorway for income, expenses, and transfers.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2 text-sm">
-            <button
-              type="button"
-              onClick={() => addSheet.open()}
-              className="rounded-xl bg-accent px-3 py-2 font-semibold text-on-accent"
-            >
-              Add entry
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpeningOpen(true)}
-              className="rounded-xl border border-line px-3 py-2 text-ink-soft"
-            >
-              Start with opening balances
-            </button>
-          </div>
-        </section>
+        <button
+          type="button"
+          onClick={() => addSheet.open()}
+          className="press min-h-12 bg-accent font-semibold text-on-accent"
+        >
+          Add first entry
+        </button>
       )}
 
-      {backupReminder.due && (
-        <section className="card border-accent/40 px-4 py-3.5">
-          <h2 className="font-display text-[0.625rem] leading-relaxed text-accent">
-            BACK UP YOUR LEDGER
-          </h2>
-          <p className="mt-1.5 text-sm text-ink-soft">{backupReminder.message}</p>
+      {!empty && backupReminder.due && (
+        <section className="flex items-center justify-between gap-3 text-sm">
+          <p className="text-ink-soft">
+            {backupReminder.neverExported
+              ? 'No backup yet'
+              : 'Last backup ' + backupReminder.daysSince + ' days ago'}
+          </p>
           <button
             type="button"
             disabled={exportBusy}
             onClick={() => void exportNow()}
-            className="mt-3 rounded-xl bg-accent px-3 py-2 font-semibold text-on-accent disabled:opacity-50"
+            className="min-h-11 text-accent disabled:opacity-50"
           >
             {exportBusy ? 'Exporting…' : 'Export now'}
           </button>
@@ -620,6 +598,12 @@ export function Home() {
           and where seeing all three meters at once is the whole point. */}
       {cards && (
         <>
+          <div className="flex items-center justify-between">
+            <h2 className="home-section-title text-lg font-semibold">Envelopes</h2>
+            <Link className="py-3 text-sm text-accent" to="/budget">
+              Budget
+            </Link>
+          </div>
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {cards.map((card) => (
               <EnvelopeCard
@@ -646,17 +630,8 @@ export function Home() {
             ))}
           </section>
 
-          <section className="card border-line/60 px-4 py-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-display text-[0.625rem] leading-relaxed text-ink-mute">
-                  CURRENT MONEY
-                </p>
-                <p className="mt-1 text-sm text-ink-soft">
-                  Online and cash balances, kept close to your envelope split.
-                </p>
-              </div>
-            </div>
+          <section id="accounts" className="ledger-section">
+            <h2 className="home-section-title">Accounts</h2>
             {/* Three buckets, not two. Money nobody has tagged is money the app
                 cannot honestly file under either heading, and the old card had
                 two ways of pretending otherwise — it put the WHOLE ledger under
@@ -669,44 +644,18 @@ export function Home() {
               {moneyTypeSummary
                 .filter((item) => item.key !== 'untagged' || item.valueCentavos !== 0)
                 .map((item) => {
-                  const isPositive = item.valueCentavos >= 0
-                  const dot =
-                    item.key === 'online'
-                      ? 'bg-accent'
-                      : item.key === 'reallife'
-                        ? 'bg-ink-soft'
-                        : 'bg-ink-mute'
                   return (
                     <div
                       key={item.key}
-                      className={`flex items-center justify-between gap-3 border-b border-line/60 px-3 py-2.5 ${
-                        item.key === 'online'
-                          ? 'bg-[color:rgba(255,255,255,0.45)] dark:bg-[color:rgba(255,255,255,0.08)]'
-                          : 'bg-[color:rgba(248,247,245,0.75)] dark:bg-[color:rgba(255,255,255,0.05)]'
-                      }`}
+                      className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-2.5 text-sm"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span aria-hidden className={`size-2 rounded-full ${dot}`} />
-                          <p className="text-[0.65rem] font-semibold uppercase tracking-[0.24em] text-ink-mute">
-                            {item.label}
-                          </p>
-                        </div>
-                        <p
-                          className={`mt-1 text-sm font-semibold tabular-nums ${isPositive ? 'text-ink' : 'text-neg'}`}
-                        >
-                          {formatPHP(item.valueCentavos)}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        {/* A saved target says so. Without this the card shows a
-                            number the user typed in the same weight and position
-                            as one the ledger computed, which is the difference
-                            between a plan and a fact. */}
-                        <p className="text-[0.64rem] uppercase tracking-[0.24em] text-ink-soft">
-                          {item.fromSnapshot ? 'target' : isPositive ? 'available' : 'used'}
-                        </p>
-                      </div>
+                      <span className="text-ink-soft">
+                        {item.label}
+                        {item.fromSnapshot && ' target'}
+                      </span>
+                      <strong className={item.valueCentavos < 0 ? 'text-neg' : 'text-ink'}>
+                        {formatPHP(item.valueCentavos)}
+                      </strong>
                     </div>
                   )
                 })}
@@ -746,6 +695,7 @@ export function Home() {
         </>
       )}
 
+      {strip && <LoggingStrip days={strip} streak={streak} />}
       {/* mounted only while open, so each visit starts with empty inputs
           instead of whatever was typed and abandoned last time */}
       {checking && <ReconciliationSheet onClose={() => setChecking(false)} />}
@@ -758,10 +708,6 @@ export function Home() {
 
 /**
  * Seven blocks: filled for a day you logged something, hollow for a gap.
- *
- * Sits under the balance because that is the number already being read ten
- * times a day — a habit signal on a screen you have to navigate to is a habit
- * signal you will not see.
  *
  * The counts are deliberately absent. This answers "am I still doing this?"
  * and nothing else; putting an amount or an entry count here would turn a
@@ -949,9 +895,8 @@ function NoEntryYetBanner({ onAdd }: { onAdd: () => void }) {
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h2 className="font-display text-[0.625rem] leading-relaxed text-ink-soft">
-            NOTHING LOGGED TODAY
+            No entries today
           </h2>
-          <p className="mt-1.5 text-sm text-ink-soft">Spent anything you haven't put in yet?</p>
         </div>
         <button
           type="button"
@@ -965,58 +910,158 @@ function NoEntryYetBanner({ onAdd }: { onAdd: () => void }) {
   )
 }
 
-/**
- * The tin itself, as a sprite — three coins in the three envelope colours.
- *
- * Drawn rather than sourced: `public/_headers` ships `img-src 'self' data:`,
- * so any hotlinked asset is blocked by CSP in production while working fine in
- * dev. Inline SVG sidesteps that entirely, costs no request, and — the actual
- * reason it is better here — inherits the palette, so the coins re-tint with
- * the envelope tokens instead of drifting out of sync with them.
- *
- * Sits behind the number at low opacity: it is decoration on the one screen
- * read ten times a day, and it must never compete with the balance.
- */
-function TinJar() {
+function AllowanceCard({
+  card,
+  cards,
+  pace,
+  daysLeft,
+  onSelect,
+  today,
+  spent,
+}: {
+  card: Card
+  cards: Card[]
+  pace?: EnvelopePace
+  daysLeft: number
+  onSelect: (id: string) => void
+  today: string
+  spent: number
+}) {
+  const free = card.availability?.available ?? Math.max(0, card.balanceCentavos)
+  const days = card.spendingDays ?? daysLeft
+  const rate = days > 0 && (card.selectedSchedule || pace?.hasSpending)
+  const amount = rate ? allowancePerDay(free, days) : free
+  const basis = pace?.setAsideCentavos ?? 0
+  const pct = basis > 0 ? Math.min(100, (100 * free) / basis) : 0
+  const money = formatPHP(amount)
   return (
-    <svg
-      aria-hidden
-      viewBox="0 0 16 16"
-      shapeRendering="crispEdges"
-      className="pointer-events-none absolute -top-1 -right-2 size-28 opacity-25 md:size-40"
-    >
-      {/* lid + rim */}
-      <rect x="4" y="2" width="8" height="2" fill="var(--color-ink-soft)" />
-      <rect x="3" y="4" width="10" height="1" fill="var(--color-ink-mute)" />
-      {/* walls and floor, hollow so the coins read through */}
-      <rect x="3" y="5" width="1" height="9" fill="var(--color-ink-mute)" />
-      <rect x="12" y="5" width="1" height="9" fill="var(--color-ink-mute)" />
-      <rect x="3" y="13" width="10" height="1" fill="var(--color-ink-mute)" />
-      {/* coins */}
-      <rect x="4" y="11" width="3" height="2" fill="var(--color-needs)" />
-      <rect x="8" y="11" width="3" height="2" fill="var(--color-savings)" />
-      <rect x="6" y="9" width="3" height="2" fill="var(--color-wants)" />
-      {/* a sparkle, off to the side */}
-      <rect x="14" y="6" width="1" height="1" fill="var(--color-ink)" />
-      <rect x="13" y="7" width="3" height="1" fill="var(--color-ink)" />
-      <rect x="14" y="8" width="1" height="1" fill="var(--color-ink)" />
-    </svg>
+    <section className="allowance" aria-label="Budget progress">
+      <div className="allowance-body">
+        <div className="min-w-0">
+          <label className="envelope-switch">
+            <span aria-hidden>{card.name}</span>
+            <svg
+              aria-hidden
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <path d="m3 6 5 5 5-5" />
+            </svg>
+            <select
+              aria-label="Allowance envelope"
+              value={card.id}
+              onChange={(e) => onSelect(e.target.value)}
+            >
+              {cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="text-sm text-ink-soft">{rate ? 'Daily allowance' : 'Available balance'}</p>
+          <p className="allowance-number tabular-nums" data-long={money.length >= 9}>
+            {money.slice(0, -3)}
+            <span>{money.slice(-3)}</span>
+          </p>
+          <p className="text-sm text-ink-soft">
+            {days === 0 ? 'No days left' : rate && days + (days === 1 ? ' day left' : ' days left')}
+          </p>
+        </div>
+        <SavingsTin />
+      </div>
+      <div className="budget-scale">
+        {(basis > 0 || rate) && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm text-ink-soft">
+            <span>
+              <strong className="font-semibold text-ink">{formatPHP(free)}</strong>
+              {basis > 0 ? ' of ' + formatPHP(basis) : ' free'}
+            </span>
+            {basis > 0 && (
+              <span className="font-semibold text-accent">{Math.round(pct)}% free</span>
+            )}
+          </div>
+        )}
+        {basis > 0 && (
+          <svg
+            viewBox="0 0 302 32"
+            preserveAspectRatio="none"
+            className="budget-ruler"
+            role="img"
+            aria-label={formatPHP(free) + ' free of ' + formatPHP(basis) + ' set aside'}
+          >
+            {Array.from({ length: 61 }, (_, i) => (
+              <path
+                key={i}
+                d={'M' + (1 + i * 5) + ' 31 V' + (i % 6 === 0 ? 8 : 15)}
+                stroke={i * 100 < pct * 60 ? 'var(--color-accent)' : 'var(--color-line)'}
+                strokeWidth="2"
+              />
+            ))}
+            <path d={'M' + (1 + 3 * pct) + ' 1v30'} stroke="var(--color-ink)" strokeWidth="2" />
+          </svg>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
+          <Link
+            to="/history"
+            state={{ from: today, to: today, envelopeIds: [card.id] }}
+            className="py-3 text-ink-soft"
+            aria-label={card.name + ' net spending today ' + formatPHP(spent)}
+          >
+            {spent < 0 ? 'Net returned' : 'Spent'} today · {formatPHP(Math.abs(spent))}
+          </Link>
+          <Link
+            className="flex min-h-11 min-w-11 items-center justify-end text-accent"
+            to={'/budget?envelope=' + card.id}
+            aria-label="Edit budget"
+          >
+            <svg
+              aria-hidden
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              fill="none"
+              strokeWidth="1.7"
+              strokeLinejoin="round"
+            >
+              <path d="M4 15 16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1 1-6ZM14 5l5 5M4 15l5 5" />
+            </svg>
+          </Link>
+        </div>
+      </div>
+      {!!card.availability?.shortfall && (
+        <p className="mt-2 text-sm text-neg">
+          Shortfall · {formatPHP(card.availability.shortfall)}
+        </p>
+      )}
+      {!!(card.availability?.held || card.availability?.reserved) && (
+        <p className="mt-2 text-xs text-ink-soft">Free excludes money held or reserved.</p>
+      )}
+    </section>
   )
 }
 
 /**
- * One envelope: what is left of it, and whether that is ahead of the calendar.
+ * Envelopes that show a bare bar, with no pace mark and no caption. By name,
+ * because envelopes have no type to go on; renaming one brings both back.
+ */
+const BARE_BAR = new Set(['wants', 'savings'])
+
+/**
+ * One envelope: what is left of this month's money, and whether it will last.
  *
- * The meter DRAINS (`left / setAside`) against a tick that walks down with the
- * days, replacing a fill that drew this envelope's share of all money against
- * its 70/20/10 plan share. That old pairing was inverted — see the header of
- * lib/envelope-month.ts for the walk-through — and its practical effect was
- * that a textbook month rendered as three cards which all looked wrong.
+ * The full bar is everything the envelope had to work with this month and the
+ * fill is what is left, so the balance above and "used of" below always add up
+ * to what is drawn. See lib/envelope-month.ts for why the month is the window.
  *
- * Everything the new meter says is also said in words, in the label: the
- * ahead/behind reading is a comparison of two positions on a bar, which is
- * exactly the kind of encoding the §6 colour-vision audit made this codebase
- * careful about leaving as the only channel.
+ * The mark and its verdict are one thing in two channels, drawn together or not
+ * at all: a mark nobody explains is noise, and the §6 colour-vision audit is why
+ * a comparison of two positions is never left as the only way to read it.
  */
 function EnvelopeCard({
   card,
@@ -1042,88 +1087,103 @@ function EnvelopeCard({
   // to recognise savings without a flag the app cannot have. "₱82.66/day" on the
   // savings card is an invitation to start, which is the one thing a 70/20/10
   // tracker must not print.
-  const showRate = perDay > 0 && ((pace?.hasSpending ?? false) || card.selectedSchedule === true)
-  const ahead = pace !== null && pace.leftPct >= pace.pacePct
-  const hasRun =
-    pace !== null &&
-    pace.setAsideCentavos > 0 &&
+  const spendable = (pace?.hasSpending ?? false) || card.selectedSchedule === true
+  const showRate = perDay > 0 && spendable
+  const month = pace !== null && pace.setAsideCentavos > 0 ? pace : null
+  const bare = BARE_BAR.has(card.name.trim().toLowerCase())
+  // No mark on an envelope that is not being spent from (there is nothing to
+  // pace), on a red one (the card already says so), or while part of the balance
+  // is held or reserved — that money would pass for being ahead.
+  const showPace =
+    month !== null &&
+    !bare &&
+    spendable &&
+    !red &&
     !card.availability?.held &&
     !card.availability?.reserved
+  const overPace = month ? Math.max(0, month.paceCentavos - month.leftCentavos) : 0
 
-  const meterLabel = !hasRun
-    ? `${card.name}: ${formatPHP(card.balanceCentavos)}`
-    : `${card.name}: ${formatPHP(pace.leftCentavos)} left of ${formatPHP(
-        pace.setAsideCentavos,
-      )} set aside — ${ahead ? 'ahead of' : 'behind'} an even pace for the rest of the month`
+  const [expanded, setExpanded] = useState(false)
+  const meterLabel = month
+    ? `${card.name}: ${formatPHP(month.leftCentavos)} left of ${formatPHP(
+        month.setAsideCentavos,
+      )} this month`
+    : `${card.name}: ${formatPHP(card.balanceCentavos)}`
 
   const facts = buildEnvelopeCardFacts({
     red,
-    hasRun,
-    pace,
     perDay,
     showRate,
     spentTodayCentavos,
     balanceCentavos: card.balanceCentavos,
-  })
+  }).filter((fact) => expanded || fact.key === 'low-balance' || fact.key === 'over')
 
   return (
-    <article className="card px-4 pt-3.5 pb-4">
+    <article className="envelope-card">
       {/* The header is the door to this envelope's entries. Only the header —
           the card also carries a meter with its own aria-label and, when the
           envelope is red, a "cover from" button, and nesting either inside a
           button is both invalid and a mis-tap waiting to happen on a card you
           are only trying to read. */}
-      <button
-        type="button"
-        onClick={onOpenLedger}
-        aria-label={`${card.name}: ${formatPHP(card.balanceCentavos)} — show these entries`}
-        className="press -mx-1 flex w-[calc(100%+0.5rem)] items-center justify-between gap-3 rounded-lg px-1 text-left transition-colors hover:bg-raised/40"
-      >
-        <span className="flex min-w-0 items-center gap-2.5">
-          {/* A square, and no glow halo. `box-shadow: 0 0 10px` is a blur — the
-              one effect that cannot be drawn on a pixel grid — and it was the
-              last soft edge left on this card. */}
-          <span aria-hidden className="size-2.5 shrink-0" style={{ backgroundColor: color }} />
-          {/* Not font-display: envelope names are user-entered and can be long,
-              and Press Start 2P would truncate most of them inside a phone
-              column. */}
-          <span className="truncate font-semibold">{card.name}</span>
-        </span>
-        <span className={`shrink-0 text-lg font-bold tabular-nums ${red ? 'text-neg' : ''}`}>
-          {formatPHP(card.balanceCentavos)}
-        </span>
-      </button>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onOpenLedger}
+          aria-label={`${card.name}: ${formatPHP(card.balanceCentavos)} — show these entries`}
+          className="press flex min-h-11 min-w-0 flex-1 flex-wrap items-center justify-between gap-3 rounded-lg px-1 text-left transition-colors hover:bg-raised/40"
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: color }}
+            />
 
+            <span className="truncate font-semibold">{card.name}</span>
+          </span>
+          <span className={`shrink-0 text-lg font-bold tabular-nums ${red ? 'text-neg' : ''}`}>
+            {formatPHP(card.balanceCentavos)}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="envelope-toggle flex size-11 shrink-0 items-center justify-end"
+          aria-label={card.name + ' details'}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        />
+      </div>
       <div className="meter mt-3" role="img" aria-label={meterLabel}>
         {/* Flat fill, not a gradient: the meter is already segmented into
             cells by theme.css, and a left-to-right ramp underneath made the
             first cells read as a different colour from the last. */}
         <div
           className="meter-fill"
-          style={{ width: `${pace?.leftPct ?? 0}%`, backgroundColor: color }}
+          style={{ width: `${month?.leftPct ?? 0}%`, backgroundColor: color }}
         />
-        {/* Only drawn once the envelope has a run to be ahead or behind on. A
-            tick floating over an empty track would be a target with nothing
-            measured against it. */}
-        {hasRun && (
-          // --tick, not left: theme.css clamps it, because the track clips and
-          // a tick at 100% — the day income lands — would otherwise sit just
-          // outside it and vanish.
-          <span className="meter-pace" style={{ '--tick': `${pace.pacePct}%` } as CSSProperties} />
+        {showPace && (
+          // --tick, not left: theme.css clamps it, because a tick at 100% would
+          // otherwise sit just outside the track.
+          <span className="meter-pace" style={{ '--tick': `${month.pacePct}%` } as CSSProperties} />
         )}
       </div>
+      {month && !bare && (
+        <p className="mt-2 flex flex-wrap justify-between gap-x-3 px-1 text-xs tabular-nums text-ink-soft">
+          <span>
+            {month.usedCentavos > 0
+              ? `${formatPHP(month.usedCentavos)} used of ${formatPHP(month.setAsideCentavos)}`
+              : 'Untouched this month'}
+          </span>
+          {showPace && (
+            <span className={overPace > 0 ? 'text-warn' : undefined}>
+              {overPace > 0 ? `${formatPHP(overPace)} over pace` : 'On pace'}
+            </span>
+          )}
+        </p>
+      )}
 
-      {/* ONE line where there were two, carrying only what is not already on
-          the card: the balance is up in the corner and the share is the bar, so
-          restating either was the clutter. What is left is the size of the run
-          and the rate it supports — the rate being the only forward-looking
-          number on Home, and the one that answers "can I buy this?".
-          Each segment is nowrap, so a four-figure ledger wraps the line at a
-          separator rather than splitting "₱1,234.56/day" across two rows.
-          Dropped entirely when there is nothing true to put in it, rather than
-          left as an empty paragraph holding its own margin open. */}
       {facts.length > 0 && (
-        <div className="mt-2 max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[10px] leading-4 tabular-nums text-ink-soft sm:text-[11px]">
+        <div className="mt-1 flex flex-wrap gap-y-1 px-1 text-xs tabular-nums text-ink-soft">
           {facts.map((fact, i) => (
             <span key={fact.key} className={`inline ${fact.className}`}>
               {i > 0 && <span className="mx-1 text-ink-mute opacity-50">•</span>}
@@ -1139,7 +1199,7 @@ function EnvelopeCard({
           onClick={onCover}
           className="press mt-3 w-full rounded-xl border border-neg/40 bg-neg/10 py-2 text-sm font-semibold text-neg"
         >
-          Cover from another envelope →
+          Cover from another envelope
         </button>
       )}
       {!!card.availability?.held && (
@@ -1162,18 +1222,22 @@ function EnvelopeCard({
       {divisor === 0 && card.selectedSchedule && (
         <p className="mt-2 text-sm text-ink-soft">No selected days remaining</p>
       )}
-      <Link
-        className="mt-3 inline-block min-h-11 py-3 text-sm text-accent underline"
-        to={`/budget?envelope=${card.id}`}
-      >
-        Budget &amp; spending days →
-      </Link>
-      <Link
-        className="mt-1 inline-block min-h-11 py-3 text-xs text-accent underline"
-        to={`/goals?envelope=${card.id}`}
-      >
-        Goals & allocations →
-      </Link>
+      {expanded && (
+        <>
+          <Link
+            className="mt-1 mr-5 inline-block min-h-11 py-3 text-sm text-accent"
+            to={`/budget?envelope=${card.id}`}
+          >
+            Budget
+          </Link>
+          <Link
+            className="mt-1 inline-block min-h-11 py-3 text-sm text-accent"
+            to={`/goals?envelope=${card.id}`}
+          >
+            Goals
+          </Link>
+        </>
+      )}
     </article>
   )
 }

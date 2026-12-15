@@ -92,6 +92,21 @@ it('renders four default blocks, archived labels, limited data and optional flow
   expect(screen.queryByText(/streak|Spending mix/i)).toBeNull()
   expect(screen.getByText('Gross spending').nextElementSibling?.textContent).toBe('₱123.45')
 })
+it('sizes each category bar against total spending, including uncategorized purchases', async () => {
+  read.mockResolvedValue({
+    ...data,
+    rows: [
+      ledgerRow('meal', { amount_centavos: -7450 }),
+      ledgerRow('misc', { amount_centavos: -2550, category_id: null }),
+    ],
+  })
+  open()
+  const food = await screen.findByRole('link', { name: /Food.*74\.5%/ })
+  const misc = screen.getByRole('link', { name: /Uncategorized.*25\.5%/ })
+  expect(food.querySelector<HTMLElement>('.category-fill')?.style.width).toBe('74.5%')
+  expect(misc.querySelector<HTMLElement>('.category-fill')?.style.width).toBe('25.5%')
+})
+
 it('preserves category and period drilldown and returns to the selected month', async () => {
   open('/insights?month=2026-10')
   fireEvent.click(await screen.findByRole('link', { name: /Food \(archived\)/ }))
@@ -209,4 +224,15 @@ it('keeps current overdue subscriptions visible while reviewing earlier and futu
   expect(screen.getByText('Unresolved overdue on other dates (2)')).toBeTruthy()
   expect(screen.getByText(/Scheduled · 2026-11-01/)).toBeTruthy()
   expect(screen.getAllByRole('link', { name: 'Unpaid subscription' })).toHaveLength(3)
+})
+
+it('opens the exact date range behind a net spending bar', async () => {
+  open('/insights?month=2026-10')
+  fireEvent.click(
+    await screen.findByRole('link', { name: /October 2026, net ₱123.45, view entries/ }),
+  )
+  expect(JSON.parse(screen.getByTestId('destination').textContent!).state).toEqual({
+    from: '2026-10-01',
+    to: '2026-10-24',
+  })
 })

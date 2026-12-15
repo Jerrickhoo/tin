@@ -32,38 +32,53 @@ export function Login() {
 
   return (
     <AuthShell
-      title="Welcome back."
       footer={
         <p>
-          New here?{' '}
           <Link to="/signup" className="text-accent">
             Create an account
           </Link>{' '}
-          · <Link to="/split">Peek at the split math</Link>
+          <Link className="mt-2 block py-2" to="/split">
+            70/20/10 guide
+          </Link>
         </p>
       }
     >
-      <form onSubmit={onSubmit} className="flex flex-col gap-3">
-        <input
-          type="email"
-          aria-label="Email"
-          required
-          autoComplete="email"
-          placeholder="you@email.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          className={fieldClass}
-        />
-        <input
-          type="password"
-          aria-label="Password"
-          required
-          autoComplete="current-password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className={fieldClass}
-        />
+      <form onSubmit={onSubmit} className="flex flex-col gap-4">
+        <label className="grid gap-2 text-sm font-medium">
+          Email
+          <input
+            type="email"
+            aria-label="Email"
+            required
+            autoComplete="email"
+            placeholder="you@email.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={fieldClass}
+          />
+        </label>
+        <div className="grid gap-2 text-sm font-medium">
+          <div className="flex items-center justify-between">
+            <label htmlFor="login-password">Password</label>
+            <Link
+              to="/reset"
+              className="-my-3 py-3 font-normal text-ink-soft underline underline-offset-4"
+            >
+              Forgot password?
+            </Link>
+          </div>
+          <input
+            id="login-password"
+            type="password"
+            aria-label="Password"
+            required
+            autoComplete="current-password"
+            placeholder="••••••••"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={fieldClass}
+          />
+        </div>
         {error && (
           <p role="alert" className="text-sm text-neg">
             {error}
@@ -72,9 +87,6 @@ export function Login() {
         <button type="submit" disabled={busy} className={buttonClass}>
           {busy ? 'Logging in…' : 'Log in'}
         </button>
-        <Link to="/reset" className="text-center text-sm text-ink-mute">
-          Forgot password?
-        </Link>
       </form>
     </AuthShell>
   )

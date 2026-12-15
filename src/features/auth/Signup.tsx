@@ -35,7 +35,7 @@ export function Signup() {
 
   return (
     <AuthShell
-      title="One pot, three envelopes."
+      title="Create an account"
       footer={
         <p>
           Already have an account?{' '}
@@ -65,7 +65,7 @@ export function Signup() {
             required
             minLength={8}
             autoComplete="new-password"
-            placeholder="Password (8+ characters, make it unique)"
+            placeholder="Password (at least 8 characters)"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className={fieldClass}

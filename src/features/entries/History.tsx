@@ -455,6 +455,7 @@ export function History() {
 
   // A date range is ONE filter however many bounds it has — counting `from` and
   // `to` separately would badge "Filter · 2" for a single tap on "7 days".
+  const periodLabel = from === to ? from : `${from ?? 'Beginning'} to ${to ?? 'latest'}`
   const filterCount =
     categoryIds.length + envelopeIds.length + kinds.length + (from !== null || to !== null ? 1 : 0)
   const activePreset = DATE_PRESETS.find((preset) => {
@@ -469,16 +470,17 @@ export function History() {
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col gap-5 px-5 py-7 md:max-w-2xl md:px-8 md:py-10">
-      <h1 className="font-display text-[1rem] text-ink">History</h1>
-      <Link className="min-h-11 py-2 text-accent underline" to="/debts">
-        Debts · Utang
-      </Link>
-      <p className="text-sm text-ink-soft">
-        Actual activity · dates show when money moved.{' '}
-        <Link className="text-accent underline" to="/budget">
-          Budget assignments →
-        </Link>
-      </p>
+      <header className="flex items-center justify-between gap-2">
+        <h1 className="font-display text-[1rem] text-ink">History</h1>
+        <div className="flex items-center gap-4 text-sm text-accent">
+          <Link className="py-3" to="/budget" aria-label="Budget assignments">
+            Budget
+          </Link>
+          <Link className="py-3" to="/debts">
+            Debts · Utang
+          </Link>
+        </div>
+      </header>
       {receipt && (
         <p className="text-sm">
           Showing one linked movement.{' '}
@@ -487,20 +489,22 @@ export function History() {
           </Link>
         </p>
       )}
-      <button
-        type="button"
-        onClick={() => setFinancialSheet({ mode: 'principal' })}
-        className="press self-start rounded-xl border border-line px-3 py-2 text-sm text-accent"
-      >
-        Lend / borrow / opening debt
-      </button>
-      <button
-        type="button"
-        onClick={() => setFinancialSheet({ mode: 'refund' })}
-        className="press self-start rounded-xl border border-line px-3 py-2 text-sm text-accent"
-      >
-        Record merchant refund
-      </button>
+      <div className="-my-2 flex flex-wrap items-center justify-between gap-x-3 border-t border-line">
+        <button
+          type="button"
+          onClick={() => setFinancialSheet({ mode: 'principal' })}
+          className="press min-h-11 text-sm text-accent"
+        >
+          Lend, borrow or add debt
+        </button>
+        <button
+          type="button"
+          onClick={() => setFinancialSheet({ mode: 'refund' })}
+          className="press min-h-11 text-sm text-accent"
+        >
+          Record a refund
+        </button>
+      </div>
       {conflicts.map((item) => (
         <section key={item.id} role="alert" className="card border-neg p-3 text-sm">
           <p>
@@ -672,7 +676,7 @@ export function History() {
               type="search"
               inputMode="search"
               aria-label="Search entries by note, category, envelope or amount"
-              placeholder="Search notes, categories, ₱…"
+              placeholder="Search entries"
               value={text}
               onChange={(e) => setText(e.target.value)}
               className="w-full rounded-xl border border-line bg-base px-3 py-2.5 pr-9 text-sm text-ink outline-none placeholder:text-ink-mute focus:border-accent"
@@ -821,7 +825,7 @@ export function History() {
         {searching && (
           <div className="flex items-center gap-2">
             <div
-              className="flex min-w-0 flex-1 gap-2 overflow-x-auto py-1"
+              className="flex min-w-0 flex-1 flex-wrap gap-x-4"
               role="group"
               aria-label="Active filters"
             >
@@ -849,9 +853,9 @@ export function History() {
                   onRemove={() => setCategoryIds((items) => items.filter((item) => item !== id))}
                 />
               ))}
-              {(from || to) && (
+              {periodLabel && (
                 <RemoveFilter
-                  label={`${from ?? 'Beginning'} to ${to ?? 'latest'}`}
+                  label={periodLabel === today ? 'Today' : periodLabel}
                   onRemove={() => {
                     setFrom(null)
                     setTo(null)
@@ -870,40 +874,67 @@ export function History() {
         )}
 
         {rows && !loading && !loadError && sourceSearching === searching && (
-          <section
-            aria-label="Results"
-            className="rounded-xl border border-line px-3 py-2 text-xs text-ink-soft"
-          >
-            <h2 className="font-semibold text-ink">Results</h2>
-            <p className="mt-1">
-              {searching
-                ? 'All matching entries in the local ledger'
-                : hasMore
-                  ? 'Loaded entries only — load older for more'
-                  : 'All entries in the local ledger'}
-            </p>
-            <p>
-              Period: {from ?? 'Beginning'} to {to ?? 'latest'} · Manila dates
-            </p>
-            <p className="mt-1 tabular-nums">
-              {totals.groups} {totals.groups === 1 ? 'record' : 'records'} (including voided) ·
-              Gross spending {formatPHP(totals.spentCentavos)} · Returned{' '}
-              {formatPHP(totals.returnedCentavos)} · Net spending{' '}
-              {formatPHP(totals.netSpendingCentavos)} · Income {formatPHP(totals.receivedCentavos)}
-            </p>
-            <p>
-              Adjustments {formatPHP(totals.adjustmentCentavos)} shown separately. Voided records,
-              transfers and loan principal do not count as spending or income.
-            </p>
-            {searching && matchedChains.some((chain) => chain.previous.length > 0) && (
-              <p>
-                Only matching versions contribute to these totals; other versions are audit context.
-              </p>
-            )}
-            <p className="mt-1 tabular-nums">
-              Account net movement: Online {formatPHP(moneyTotals.online)} · Cash{' '}
-              {formatPHP(moneyTotals.reallife)} · Not tagged {formatPHP(moneyTotals.untagged)}
-            </p>
+          <section aria-label="Results" className="text-sm text-ink-soft">
+            <details className="balance-details">
+              <summary className="flex flex-wrap items-center gap-3">
+                <span className="mr-auto">
+                  Net spending
+                  {!searching && hasMore && (
+                    <span className="block text-xs text-ink-mute">Loaded entries only</span>
+                  )}
+                </span>
+                <strong className="text-[1rem] text-ink tabular-nums">
+                  {formatPHP(totals.netSpendingCentavos)}
+                </strong>
+              </summary>
+              <div className="pb-4">
+                <span className="text-xs">
+                  {totals.groups} {totals.groups === 1 ? 'record' : 'records'} (including voided)
+                </span>
+                <p className="mt-1 text-xs text-ink-mute">
+                  {searching
+                    ? 'All matching entries'
+                    : hasMore
+                      ? 'Loaded entries only — load older for more'
+                      : 'All entries'}
+                  {periodLabel && ' · ' + periodLabel} · Manila dates
+                </p>
+                <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 tabular-nums">
+                  {(
+                    [
+                      ['Net spending', totals.netSpendingCentavos],
+                      ['Income', totals.receivedCentavos],
+                      ['Gross spending', totals.spentCentavos],
+                      ['Returned', totals.returnedCentavos],
+                    ] as const
+                  ).map(([label, value]) => (
+                    <p className="text-xs text-ink-mute" key={label}>
+                      {label}{' '}
+                      <strong className="mt-0.5 block text-[1rem] text-ink">
+                        {formatPHP(value)}
+                      </strong>
+                    </p>
+                  ))}
+                </div>
+                <div className="report-details mt-3 border-t border-line">
+                  <p>Dates show when money moved. Budget assignments may use a different month.</p>
+                  <p>
+                    Adjustments {formatPHP(totals.adjustmentCentavos)} shown separately. Voided
+                    records, transfers and loan principal do not count as spending or income.
+                  </p>
+                  {searching && matchedChains.some((chain) => chain.previous.length > 0) && (
+                    <p>
+                      Only matching versions contribute to these totals. Other versions provide
+                      audit context.
+                    </p>
+                  )}
+                  <p className="mt-1 tabular-nums">
+                    Account net movement: Online {formatPHP(moneyTotals.online)} · Cash{' '}
+                    {formatPHP(moneyTotals.reallife)} · Not tagged {formatPHP(moneyTotals.untagged)}
+                  </p>
+                </div>
+              </div>
+            </details>
           </section>
         )}
       </div>
@@ -973,10 +1004,10 @@ export function History() {
               while the pill is on screen and clears it when it goes away. */}
           <div
             style={{ top: 'var(--sticky-top, 0px)' }}
-            className="sticky z-10 -mx-1 mb-2 flex items-baseline justify-between border-b-2 border-line bg-base px-1 py-1.5"
+            className="sticky z-10 flex items-baseline justify-between border-b border-line bg-base py-1.5"
           >
             <h2 className="text-sm font-semibold text-ink-soft">{dayLabel(key)}</h2>
-            {net !== 0 && (
+            {groups.length > 1 && net !== 0 && (
               <span
                 className={`text-xs tabular-nums ${net < 0 ? 'text-neg' : 'text-pos'} opacity-80`}
               >
@@ -985,7 +1016,7 @@ export function History() {
               </span>
             )}
           </div>
-          <div className="flex flex-col gap-2">
+          <div className="divide-y divide-line">
             {groups.map((group) => (
               <div key={group.groupId}>
                 {!matchedIds.has(group.groupId) && (
@@ -1068,9 +1099,12 @@ function RemoveFilter({ label, onRemove }: { label: string; onRemove: () => void
       type="button"
       aria-label={`Remove ${label}`}
       onClick={onRemove}
-      className="press min-h-11 max-w-56 shrink-0 rounded-xl border border-accent/50 px-3 text-sm text-accent"
+      className="press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 text-sm text-ink-soft"
     >
-      <span className="block truncate">{label} ×</span>
+      <span className="truncate">{label}</span>
+      <span className="text-accent" aria-hidden>
+        ×
+      </span>
     </button>
   )
 }
@@ -1157,7 +1191,7 @@ function GroupCard({
     title = category?.name ?? 'Expense'
     subtitle = env?.name ?? ''
     amountClass = 'text-neg'
-    glyph = category?.emoji ?? '•'
+    glyph = category?.emoji ?? '↗'
     tint = env?.color ?? '#AFA7C2'
   } else if (group.kind === 'income') {
     title = 'Income'
@@ -1195,24 +1229,26 @@ function GroupCard({
     subtitle = `${from?.money_type ? getMoneyTypeLabel(from.money_type) : 'Not tagged'} → ${to?.money_type ? getMoneyTypeLabel(to.money_type) : 'Not tagged'} · ${envelopes.get(leg0.envelope_id)?.name ?? 'Envelope'}`
 
   return (
-    <div className={`card overflow-hidden ${group.voided ? 'opacity-45' : ''}`}>
+    <div className={`overflow-hidden ${group.voided ? 'opacity-45' : ''}`}>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="w-full px-3.5 py-3 text-left transition-colors hover:bg-raised/40"
+        className="w-full py-3 text-left transition-colors hover:bg-raised/40"
       >
         <div className="flex flex-wrap items-center gap-3">
           <span
             aria-hidden
-            className="flex size-9 shrink-0 items-center justify-center text-[1rem]"
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl text-[1rem]"
             style={{ backgroundColor: `${tint}1f`, border: `1px solid ${tint}3d`, color: tint }}
           >
             {glyph}
           </span>
           <div className="min-w-0 flex-1">
-            <p className={`truncate font-medium ${group.voided ? 'line-through' : ''}`}>{title}</p>
-            <p className="text-xs text-ink-soft">
+            <p className={`break-words font-medium ${group.voided ? 'line-through' : ''}`}>
+              {title}
+            </p>
+            <p className={group.voided || expanded ? 'text-xs text-ink-soft' : 'sr-only'}>
               {leg0.financial ? INTENT_LABELS[intent] : group.kind} ·{' '}
               {group.voided ? 'Voided' : 'Active'}
             </p>
@@ -1221,16 +1257,12 @@ function GroupCard({
               {group.note && group.kind !== 'adjustment' ? ` · ${group.note}` : ''}
             </p>
           </div>
-          <div className="flex max-w-full flex-wrap items-center gap-2">
+          <div className="flex max-w-full flex-col-reverse items-end gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
             {group.legs.some((leg) => leg.money_type === 'online') && (
-              <span className="rounded-full border border-accent/35 bg-accent/10 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wide text-accent">
-                {getMoneyTypeLabel('online')}
-              </span>
+              <span className="text-xs text-ink-soft">{getMoneyTypeLabel('online')}</span>
             )}
             {group.legs.some((leg) => leg.money_type === 'reallife') && (
-              <span className="rounded-full border border-line bg-base/40 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wide text-ink-soft">
-                {getMoneyTypeLabel('reallife')}
-              </span>
+              <span className="text-xs text-ink-soft">{getMoneyTypeLabel('reallife')}</span>
             )}
             <span className={`font-bold tabular-nums ${amountClass}`}>{amountText}</span>
           </div>

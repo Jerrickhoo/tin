@@ -2,89 +2,43 @@ import { Link, useLocation } from 'react-router'
 import type { ReactNode } from 'react'
 import { useAddSheet } from '../app-context'
 
-/* Pixel icons, hand-plotted on a 16x16 grid — no icon library, no extra
-   request, and they inherit currentColor so the active/inactive treatment
-   stays one class change.
-
-   Drawn as filled <rect>s rather than stroked paths because a stroke is
-   centred on its path: at 1.75px on a 22px box every edge landed on a half
-   pixel and rendered as two grey rows instead of one hard line. Whole-number
-   rects on a 16-unit grid can only ever land on pixel boundaries.
-   `shapeRendering="crispEdges"` then tells the rasteriser to skip
-   anti-aliasing entirely, which is what keeps the diagonals visibly stepped
-   instead of smoothed back into curves. */
 const iconProps = {
-  viewBox: '0 0 16 16',
-  fill: 'currentColor',
-  shapeRendering: 'crispEdges' as const,
-  className: 'size-[22px]',
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  className: 'size-[23px]',
   'aria-hidden': true,
 }
-
-/** A house: stepped roof, hollow walls, a door. */
 const HomeIcon = (
   <svg {...iconProps}>
-    <rect x="7" y="2" width="2" height="1" />
-    <rect x="6" y="3" width="4" height="1" />
-    <rect x="5" y="4" width="6" height="1" />
-    <rect x="4" y="5" width="8" height="1" />
-    <rect x="3" y="6" width="10" height="1" />
-    <rect x="2" y="7" width="12" height="1" />
-    <rect x="4" y="8" width="1" height="6" />
-    <rect x="11" y="8" width="1" height="6" />
-    <rect x="4" y="13" width="8" height="1" />
-    <rect x="7" y="10" width="2" height="3" />
+    <path d="M3 10 12 3l9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2Z" />
   </svg>
 )
-
-/** A clock: octagonal bezel (a pixel circle at this size IS an octagon)
-    with hands at ten-past. */
 const HistoryIcon = (
   <svg {...iconProps}>
-    <rect x="6" y="2" width="4" height="1" />
-    <rect x="4" y="3" width="2" height="1" />
-    <rect x="10" y="3" width="2" height="1" />
-    <rect x="3" y="4" width="1" height="1" />
-    <rect x="12" y="4" width="1" height="1" />
-    <rect x="2" y="5" width="1" height="6" />
-    <rect x="13" y="5" width="1" height="6" />
-    <rect x="3" y="11" width="1" height="1" />
-    <rect x="12" y="11" width="1" height="1" />
-    <rect x="4" y="12" width="2" height="1" />
-    <rect x="10" y="12" width="2" height="1" />
-    <rect x="6" y="13" width="4" height="1" />
-    <rect x="7" y="5" width="1" height="4" />
-    <rect x="8" y="8" width="3" height="1" />
+    <path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" />
   </svg>
 )
-
-/** Three bars. The one shape that was already pixel-native. */
 const InsightsIcon = (
   <svg {...iconProps}>
-    <rect x="2" y="9" width="3" height="5" />
-    <rect x="6" y="4" width="3" height="10" />
-    <rect x="10" y="7" width="3" height="7" />
+    <path d="M4 20v-7m8 7V4m8 16V9" strokeWidth="3.2" />
   </svg>
 )
-
-/** Two sliders, knobs at different positions — reads as "settings" at 22px
-    in a way a pixel cog does not; a 16-grid cog is an unreadable blob. */
 const SettingsIcon = (
   <svg {...iconProps}>
-    <rect x="2" y="4" width="12" height="1" />
-    <rect x="5" y="2" width="3" height="3" />
-    <rect x="2" y="11" width="12" height="1" />
-    <rect x="9" y="9" width="3" height="3" />
+    <path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
+    <circle cx="9" cy="7" r="3" />
+    <circle cx="15" cy="17" r="3" />
   </svg>
 )
-
 const PlusIcon = (
-  <svg {...iconProps} className="size-6">
-    <rect x="7" y="3" width="2" height="10" />
-    <rect x="3" y="7" width="10" height="2" />
+  <svg {...iconProps} className="size-7" strokeWidth="2.3">
+    <path d="M12 4v16M4 12h16" />
   </svg>
 )
-
 const DESTINATIONS = [
   { to: '/', label: 'Home', icon: HomeIcon },
   { to: '/history', label: 'History', icon: HistoryIcon },
@@ -119,30 +73,23 @@ export function NavBar() {
     '/patch-notes',
     '/budget',
     '/goals',
+    '/debts',
   ].includes(pathname)
     ? '/settings'
-    : pathname
+    : pathname === '/calendar'
+      ? '/insights'
+      : pathname
   const { open } = useAddSheet()
 
   return (
     <>
       {/* ---- phone: bottom tab bar, Add as the raised centre button ---- */}
-      {/* Opaque, not translucent-and-blurred. `backdrop-blur` is a lens over
-          whatever scrolls under it, which smears the pixel grid of the content
-          it covers — the one place in the app guaranteed to have text sliding
-          behind it. Solid also drops a per-frame GPU pass on exactly the
-          element that is composited during every scroll. */}
+
       <nav className="app-nav-mobile fixed inset-x-0 bottom-0 z-30 border-t-2 border-line bg-base md:hidden">
         <div className="mx-auto flex w-full max-w-sm items-end px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-[320px]:grid max-[320px]:grid-cols-3 max-[320px]:gap-1">
           <TabLink {...DESTINATIONS[0]} active={activePath === DESTINATIONS[0].to} />
           <TabLink {...DESTINATIONS[1]} active={activePath === DESTINATIONS[1].to} />
 
-          {/* The Add button is the one thing on screen allowed to look expensive:
-              it's the action the whole app exists to make fast. As a raised
-              block with a hard 3px drop it still reads as the most physical
-              thing on the bar — the blur-halo it replaces was doing that job
-              with a lens effect, which no amount of palette work makes look
-              8-bit. */}
           <div className="relative mx-1 shrink-0 max-[320px]:justify-self-center">
             <button
               type="button"

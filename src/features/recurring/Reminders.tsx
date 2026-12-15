@@ -207,20 +207,17 @@ export function ReminderPreferencesPanel() {
   if (!preferences) return null
   return (
     <section id="reminder-preferences" className="card space-y-3 p-4">
-      <h3 className="font-semibold">In-app reminders</h3>
-      <p className="text-sm text-ink-soft">
-        These reminders are for you only. Tin does not contact people or guarantee reminders while
-        closed. Preferences, snoozes and dismissals stay on this device and clear on logout;
-        financial records sync separately.
-      </p>
       <label className="flex min-h-11 items-center gap-2">
         <input
           type="checkbox"
           checked={preferences.enabled}
           onChange={(e) => update((p) => ({ ...p, enabled: e.target.checked }))}
         />
-        Enable in-app reminders
+        In-app reminders
       </label>
+      <p className="text-xs text-ink-soft">
+        Only while Tin is open. Local settings clear on logout.
+      </p>
       <label className="block text-sm">
         Remind before due date
         <select

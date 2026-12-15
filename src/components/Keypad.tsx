@@ -1,19 +1,19 @@
 import { useEffect, useRef } from 'react'
 import { KEYPAD_CLEAR_HOLD_MS, KEYPAD_ROWS, type KeypadKey } from '../lib/keypad'
 
-/** A solid left-pointing wedge — the backspace silhouette, on the 16-grid. */
 const BackspaceIcon = (
   <svg
-    viewBox="0 0 16 16"
-    shapeRendering="crispEdges"
-    fill="currentColor"
-    className="size-5"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinejoin="round"
+    strokeLinecap="round"
+    className="size-6"
     aria-hidden
   >
-    <rect x="2" y="7" width="1" height="2" />
-    <rect x="3" y="6" width="1" height="4" />
-    <rect x="4" y="5" width="1" height="6" />
-    <rect x="5" y="4" width="9" height="8" />
+    <path d="M9 5h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-7-7Z" />
+    <path d="m12 9 6 6m0-6-6 6" />
   </svg>
 )
 
@@ -91,7 +91,7 @@ export function Keypad({
               // touch-manipulation kills the ~300ms double-tap-zoom wait, which
               // on a pad you tap four times in a row is the difference between
               // responsive and laggy.
-              className={`press flex h-14 touch-manipulation items-center justify-center border-2 border-line text-2xl font-bold tabular-nums shadow-[2px_2px_0_0_rgb(0_0_0/0.55)] select-none ${
+              className={`keypad-key press flex h-14 touch-manipulation items-center justify-center border-2 border-line text-2xl font-bold tabular-nums shadow-[2px_2px_0_0_rgb(0_0_0/0.55)] select-none ${
                 secondary ? 'bg-surface text-ink-soft' : 'bg-raised text-ink'
               }`}
               // Keeping focus on the amount field is what preserves the caret the
@@ -132,13 +132,6 @@ export function Keypad({
           )
         })}
       </div>
-
-      {/* The gesture is invisible otherwise, and clearing a mistyped amount is
-          up to twelve taps on the control the whole 2-tap path runs through.
-          "delete", not "⌫": neither pixel face covers U+232B, so it paints as a
-          tofu box — and the key is drawn as a wedge anyway, so naming a
-          character that appears nowhere on the pad points at nothing. */}
-      <p className="mt-2 text-center text-[0.65rem] text-ink-mute">hold delete to clear</p>
     </div>
   )
 }

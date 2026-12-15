@@ -1,4 +1,3 @@
-import type { EnvelopePace } from '../../lib/envelope-month'
 import { formatPHP } from '../../lib/money'
 
 export interface EnvelopeCardFact {
@@ -9,8 +8,6 @@ export interface EnvelopeCardFact {
 
 export function buildEnvelopeCardFacts(params: {
   red: boolean
-  hasRun: boolean
-  pace: EnvelopePace | null
   perDay: number
   showRate: boolean
   spentTodayCentavos: number
@@ -25,12 +22,6 @@ export function buildEnvelopeCardFacts(params: {
       key: 'low-balance',
       text: `Low balance — only ${formatPHP(params.balanceCentavos)} left`,
       className: 'whitespace-nowrap text-warn',
-    })
-  } else if (params.hasRun && params.pace) {
-    facts.push({
-      key: 'aside',
-      text: `${formatPHP(params.pace.setAsideCentavos)} aside`,
-      className: 'whitespace-nowrap text-ink-mute',
     })
   }
 

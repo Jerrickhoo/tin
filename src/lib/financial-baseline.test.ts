@@ -8,7 +8,8 @@ import { summarizeMonth } from './analytics'
 import { manilaDayKey, shiftDayKey } from './dates'
 import { spentInRange, spentOnDay } from './logging-streak'
 import { allowancePerDay } from './allowance'
-import { lastInflowDayKey } from './envelope-month'
+import { selectedDays } from './budget'
+import { envelopePace } from './envelope-month'
 import { entriesToJson } from './export'
 import { parseBundle, planRestore } from './restore'
 
@@ -133,7 +134,7 @@ describe('Financial baseline and P2 regressions', () => {
     ])
   })
 
-  it('retains untagged money, floors recommendations without anchoring pace on balance adjustments', () => {
+  it('retains untagged money, floors recommendations without treating a balance adjustment as a top-up', () => {
     const rows = [
       ledgerRow('unknown', { money_type: undefined, amount_centavos: -5000 }),
       ledgerRow('top-up', { kind: 'adjustment', category_id: null, amount_centavos: 10000 }),
@@ -141,7 +142,14 @@ describe('Financial baseline and P2 regressions', () => {
     expect(summarizeMoneyTypeTotals(rows).untagged).toBe(-5000)
     expect(allowancePerDay(100, 3)).toBe(33)
     expect(allowancePerDay(-5000, 3)).toBe(0)
-    expect(lastInflowDayKey(rows, 'needs')).toBeNull()
+    // Same balance, same pace as if the adjusted money had been there all month:
+    // 12 of October's 31 days remain after the 19th.
+    const days = selectedDays('2026-10', '2026-10-19')
+    expect(envelopePace(rows, 'needs', 5000, '2026-10-19', days)).toMatchObject({
+      setAsideCentavos: 10000,
+      usedCentavos: 5000,
+      paceCentavos: Math.floor((10000 * 12) / 31),
+    })
   })
 
   it('preserves money_type through versioned export and restore', () => {

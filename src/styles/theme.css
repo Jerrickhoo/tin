@@ -268,20 +268,38 @@
 }
 
 [data-theme='amber'] {
-  --color-base: #211a11;
-  --color-surface: #2e2418;
-  --color-raised: #403221;
-  --color-line: #594831;
-  --color-ink: #fcf0dc;
-  --color-ink-soft: #dfc9a6;
-  --color-ink-mute: #c4ad8a;
-  --color-accent: #f1cb83;
-  --color-on-accent: #30200c;
-  --color-pos: #b7dfb0;
-  --color-neg: #ffb0a2;
-  --color-needs: #c9a7ff;
-  --color-savings: #a8e6cf;
-  --color-wants: #ffb3d9;
+  --color-base: #10100f;
+  --color-surface: #1b1b18;
+  --color-raised: #24231f;
+  --color-line: #393832;
+  --color-ink: #f7f3e7;
+  --color-ink-soft: #d4cfc2;
+  --color-ink-mute: #afa99d;
+  --color-accent: #ffbd58;
+  --color-on-accent: #261804;
+  --color-pos: #79dbb2;
+  --color-neg: #ff9588;
+  --color-warn: #ffd485;
+  --color-needs: #ffbd58;
+  --color-savings: #79dbb2;
+  --color-wants: #b3a2ff;
+  --add-background: var(--color-accent);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
+  --font-display: var(--font-sans);
+  --font-numeric: var(--font-sans);
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --radius-3xl: 24px;
+  --radius-4xl: 30px;
+  --px-unit: 1px;
 }
 
 [data-theme='daylight'] {
@@ -630,13 +648,11 @@ body::after {
 
 /* ============================================================
    Level meters
-   How much of an envelope is LEFT of what it was given, with a
-   tick marking where an even draw-down would have it by now.
-   The bar drains as you spend and the tick walks down with the
-   calendar, so above the line is good for every envelope —
-   including the savings one, which the app cannot identify.
-   (It used to draw share-of-all-money against the 70/20/10 plan
-   share, which was inverted: see lib/envelope-month.ts.)
+   How much of this month's money is LEFT in an envelope, with a
+   tick at the level it can go down to tonight and still last the
+   month. Fill past the tick is good, fill short of it is over
+   pace. Wants, Savings and envelopes nobody spends from get none.
+   (The reasoning lives in lib/envelope-month.ts.)
    Segmented: the fill is masked into discrete cells, so it reads
    as a game resource gauge and — usefully — makes small
    differences countable instead of merely visible.
@@ -673,7 +689,7 @@ body::after {
 
 /* Target ticks. Same mark, two meanings, and they are kept as separate names
    because the meanings are not interchangeable:
-     .meter-pace — Home, where an even draw-down would put the level today
+     .meter-pace — Home, the lowest level for tonight that still lasts the month
      .meter-plan — Insights, where the 70/20/10 says the SPENDING mix should sit
    Home's tick moved off the plan share deliberately (lib/envelope-month.ts);
    Insights compares a finished month's spending against the plan, which is the

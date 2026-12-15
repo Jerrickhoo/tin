@@ -1,3 +1,4 @@
+import { SavingsTin, Wordmark } from '../../components/Tin'
 import type { ReactNode } from 'react'
 
 export const fieldClass =
@@ -11,17 +12,19 @@ export function AuthShell({
   children,
   footer,
 }: {
-  title: string
+  title?: string
   children: ReactNode
   footer?: ReactNode
 }) {
   return (
-    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-6 px-6 py-10">
-      <header className="text-center">
-        <h1 className="font-display text-xl">
-          Tin <span aria-hidden>🫙</span>
+    <main className="auth-screen mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-6 px-6 py-10">
+      <header className="auth-heading">
+        <h1>
+          <span className="sr-only">Tin</span>
+          <Wordmark />
         </h1>
-        <p className="mt-2 text-ink-soft">{title}</p>
+        <SavingsTin />
+        {title && <p className="auth-title">{title}</p>}
       </header>
       <section className="card p-5">{children}</section>
       {footer && <footer className="text-center text-sm text-ink-mute">{footer}</footer>}

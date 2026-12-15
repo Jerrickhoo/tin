@@ -1,55 +1,49 @@
-// "How much of this envelope is left, and am I ahead or behind?" — the meter
-// under every card on Home.
+// "How much of this month's money is left here, and will it last?" — the bar
+// under every envelope on Home.
 //
-// REPLACES a comparison that was inverted. The old meter drew each envelope's
-// balance as a share of ALL money now, against a tick at its 70/20/10 plan
-// share. That reads correctly for exactly one instant — the moment income
-// lands — and then punishes you for using the app as designed. Spend Needs on
-// needs and its share of the remaining pot falls under its tick; leave Savings
-// alone and its share climbs over its own. A textbook month rendered as three
-// cards that all looked wrong, and the ideal end state (Needs empty, Wants
-// empty, Savings intact) was the point of MAXIMUM divergence from the ticks.
+//   full bar = everything the envelope had to work with THIS MONTH
+//   fill     = what is left of it (always exactly the balance on the card)
+//   mark     = how low the fill can go by tonight and still last the month
 //
-// Worse than uninformative: the only way to hold all three meters on their
-// ticks is to draw the envelopes down proportionally, which means spending 20%
-// of your savings every month. lib/allowance.ts refuses to build an aggregate
-// that could invite raiding savings; the meter was inviting it in pictures.
+// THE WINDOW IS THE MONTH, NOT THE LAST TOP-UP. An earlier version restarted the
+// bar at every income entry, which broke in both directions:
 //
-// The plan tick was also redundant. The 70/20/10 is enforced at income time by
-// splitByLargestRemainder, so the card was showing a target the app had already
-// hit on your behalf. The version of that comparison which carries information
-// — actual SPENDING mix vs plan — already exists as `splitAdherence` on
-// Insights, which is where a backward-looking verdict belongs.
+//   - Spend ₱4,000 of ₱5,000 and the bar read 20%. Log ₱20 of income and it
+//     jumped to 100%, because the ₱4,000 now sat before the new starting line.
+//     Income is split across every envelope, so one small entry refilled them
+//     all at once.
+//   - Money transferred out left no trace. Moving ₱4,000 of ₱5,000 out of
+//     Savings shrank the full bar along with the fill, so a raided envelope
+//     still read 100%.
 //
-// What replaces it drains instead of filling, against a tick that walks down
-// with the calendar. The property that makes it work with no "this envelope is
-// savings" flag — which the app cannot have, since envelopes are user-named
-// (ROADMAP §0) — is that ABOVE THE LINE IS GOOD FOR EVERY ENVELOPE:
+// The daily allowance and "days left" beside the bar both run to the end of the
+// calendar month, so the bar now measures the same stretch of time they do.
 //
-//   Needs on pace    → sits on the tick        Needs overspent → below
-//   Savings untouched→ pinned at 100% while the tick slides away beneath it
-//   Savings raided   → falls toward the tick, and reads as bad. Correctly.
+// Mid-month money still gets a fair mark: each amount is paced from the day IT
+// arrived (see `paceCentavos`). A payday on the 12th is not expected to be half
+// gone by the 15th, and a ₱20 top-up moves the mark by about ₱20.
 //
-// One rule, one direction, no flag, no schema change.
+// The fill is never a share of ALL money against the 70/20/10 plan. That was the
+// first version, and it punished a textbook month — see roadmap §11.1.
 //
 // Pure — no React, no IO, no clock of its own.
 
-import { daysBetweenKeys, daysRemainingInMonth, manilaDayKey, shiftDayKey } from './dates'
+import { manilaDayKey, shiftDayKey } from './dates'
 import type { EntryRow } from './groups'
 import { intentOf, projectFinancial, sumCentavos } from './financial'
 
 /**
  * How far back `hasSpending` looks for evidence that an envelope gets spent
- * from. Deliberately NOT the caller's read window and NOT the run.
+ * from. Deliberately NOT the caller's read window and NOT the month.
  *
  * The read window is ~13 months, sized for the streak, and scanning all of it
  * made this flag nearly always true: one ₱200 withdrawal from Savings eleven
  * months ago switched on a daily rate that then never went away — the exact
  * invitation the flag exists to withhold.
  *
- * Scoping it to the run instead would fail the other way. An envelope reads as
- * un-spent-from for the first days after every top-up, so Needs would hide its
- * daily rate on payday, which is when that number is most worth having.
+ * Scoping it to the month instead would fail the other way: on the 1st nothing
+ * has been spent yet, so Needs would hide its daily rate and its mark on the day
+ * they are most worth having.
  *
  * Sixty days is about two income cycles: long enough that a frugal month cannot
  * make a spending envelope look like a savings one, short enough that a single
@@ -58,23 +52,24 @@ import { intentOf, projectFinancial, sumCentavos } from './financial'
 export const SPENDING_LOOKBACK_DAYS = 60
 
 export interface EnvelopePace {
-  /** what the envelope has had to work with since its last top-up */
+  /** everything the envelope had to work with this month; the full bar */
   setAsideCentavos: number
   /** what is left of it — always exactly the current balance */
   leftCentavos: number
-  /** expenses charged to it since the anchor, positive centavos */
+  /** net spending plus net money moved out this month, never negative */
   usedCentavos: number
-  /** `left / setAside` as 0–100; the meter fill */
+  /** `left / setAside` as 0–100; the fill */
   leftPct: number
-  /** where the level would sit if drawn down evenly, 0–100; the tick */
+  /** the lowest level for tonight that still lasts the month at an even rate */
+  paceCentavos: number
+  /** `pace / setAside` as 0–100; the mark */
   pacePct: number
-  /** Manila day the run started — the last top-up, or the 1st as a fallback */
-  anchorDayKey: string
   /**
-   * Whether money has left this envelope in the last `SPENDING_LOOKBACK_DAYS`.
+   * Whether money has been spent from this envelope in the last
+   * `SPENDING_LOOKBACK_DAYS`.
    *
    * The one honest way to tell a spending envelope from a savings one without
-   * asking. Home uses it to suppress the daily-allowance line, because
+   * asking. Home uses it to suppress the daily allowance and the mark, because
    * "₱82.66/day" on an envelope you never spend from is an invitation to start.
    * Category presence cannot stand in for this — the starter seed gives Savings
    * a "Stash" category, so every envelope looks spendable from the schema.
@@ -82,135 +77,136 @@ export interface EnvelopePace {
   hasSpending: boolean
 }
 
+/** The month's spendable days — `selectedDays()` in lib/budget.ts, unchanged. */
+export interface SpendingDays {
+  /** every spendable day key in the month, ascending */
+  dates: readonly string[]
+  /** how many are left, today included; may be a count the user typed in */
+  remaining: number
+}
+
+const SPENDING = new Set(['purchase', 'merchant_refund', 'expense_reimbursement'])
+
 /**
- * The moment this envelope last received NEW money, as a Manila day key.
- *
- * Ordinary income and explicitly recognized opening balances only. Transfers deliberately do not count:
- * money crossing between envelopes has not entered the tin, and letting a
- * transfer re-anchor would mean covering an overdraft from Wants handed Needs
- * a fresh 100% meter — laundering a blown budget by shuffling. A transfer still
- * raises `setAside` through the balance, which is the truthful part of it.
- *
- * Opening balances anchor because that
- * genuinely is the moment the run starts on a new ledger.
- *
- * Null when the window holds no inflow at all — the caller falls back to the
- * start of the month.
+ * Money that moves in or out without being income or spending. Account transfers
+ * are absent on purpose: Cash ↔ Online is two legs inside one envelope, so it
+ * never changes what the envelope holds.
  */
-export function lastInflowDayKey(rows: readonly EntryRow[], envelopeId: string): string | null {
-  let latest: string | null = null
-  for (const row of rows) {
-    if (row.envelope_id !== envelopeId) continue
-    if (row.voided_at !== null) continue
-    const intent = intentOf(row)
-    if (
-      intent !== 'ordinary_income' &&
-      intent !== 'opening_balance' &&
-      !(row.kind === 'adjustment' && !row.financial && row.note === 'Opening balance')
-    )
-      continue
-    // A negative adjustment is a correction downward, not a top-up.
-    if (row.amount_centavos <= 0) continue
-    if (latest === null || row.occurred_at > latest) latest = row.occurred_at
-  }
-  if (latest === null) return null
-  const at = new Date(latest)
-  return Number.isNaN(at.getTime()) ? null : manilaDayKey(at)
+const MOVES = new Set([
+  'envelope_transfer',
+  'lend_principal',
+  'borrow_principal',
+  'principal_received',
+  'principal_paid',
+])
+
+function isNewMoney(row: EntryRow): boolean {
+  const intent = intentOf(row)
+  return (
+    intent === 'ordinary_income' ||
+    intent === 'opening_balance' ||
+    // Opening balances recorded before entries carried financial metadata.
+    (row.kind === 'adjustment' && !row.financial && row.note === 'Opening balance')
+  )
 }
 
 /**
- * The envelope's run since its last top-up.
- *
- * ANCHORED TO THE TOP-UP, NOT TO THE 1ST, and the two halves have to agree or
- * the meter contradicts itself. `setAside` counts expenses since the anchor and
- * the tick's line starts at the anchor, so at the instant money lands both read
- * 100% and they drain together. A month-window `setAside` under a top-up-
- * anchored tick would disagree the moment you were paid twice in one month —
- * the spending before the second payday would be measured against a clock that
- * had already been reset.
- *
- * The consequence is deliberate: each allowance drop starts a fresh run, so a
- * top-up on the 28th after a blown month reads full again. For irregular income
- * that is the correct mental model — the month-level verdict lives on Insights,
- * and a tracker that kept scolding you about money you no longer have is one
- * you stop opening.
+ * The envelope's month so far.
  *
  * `setAside = balance + used` is an identity rather than a second measurement,
- * so `left + used = setAside` can never drift, and `leftPct` is provably within
- * 0–100 for any non-negative balance (expenses are never negative). Nothing to
- * clamp, and no arrangement of rows that draws a meter past its own track.
+ * so `left + used = setAside` can never drift and the fill cannot leave its own
+ * track. Whatever was carried in from last month falls out of the same sum.
+ * Balance corrections land there too, as if the money had always been (or never
+ * been) there: a correction is not a top-up and not spending.
  *
- * An overdrawn envelope returns zeroes: it has nothing left and no run to be
- * ahead or behind on. The card's red state and its cover button carry that
- * instead, and a meter drawn backwards would say it twice and less clearly.
+ * Moves are netted over the month, so money moved out and back again leaves the
+ * bar where it started instead of reading as used.
  *
- * A balance of exactly ZERO does NOT take that path, and the distinction is the
- * point. Drawn to nothing is a real, finished run — `setAside` is still the
- * money the envelope was given, the meter reads a truthful empty, and the tick
- * still says how far into the month you emptied it. Lumping it in with the
- * overdrawn case made Home print "₱0.00 set aside" beside an envelope that had
- * been given ₱5,000 and spent it, which is the exact lie the card's own comment
- * swears off. Only a run with nothing in it — never funded, never spent — falls
- * back to zeroes, because a meter with no track has no story to tell.
+ * An overdrawn envelope keeps its real `setAside` with an empty fill. One with
+ * nothing to measure (never funded, or still underwater from last month) returns
+ * zeroes, because 0/0 is not a width.
  */
 export function envelopePace(
   rows: readonly EntryRow[],
   envelopeId: string,
   balanceCentavos: number,
   todayKey: string,
+  days: SpendingDays,
 ): EnvelopePace {
-  const anchorDayKey = lastInflowDayKey(rows, envelopeId) ?? `${todayKey.slice(0, 7)}-01`
+  const monthStart = `${todayKey.slice(0, 7)}-01`
   const spendingSince = shiftDayKey(todayKey, -SPENDING_LOOKBACK_DAYS)
 
-  let usedCentavos = 0
   let hasSpending = false
+  const spending: EntryRow[] = []
+  const newMoney: { dayKey: string; centavos: number }[] = []
+  const moves: { dayKey: string; centavos: number }[] = []
   for (const row of rows) {
-    if (row.envelope_id !== envelopeId) continue
-    if (row.voided_at !== null) continue
-    const intent = intentOf(row)
-    if (!['purchase', 'merchant_refund', 'expense_reimbursement'].includes(intent)) continue
+    if (row.envelope_id !== envelopeId || row.voided_at !== null) continue
     const at = new Date(row.occurred_at)
     if (Number.isNaN(at.getTime())) continue
     const dayKey = manilaDayKey(at)
-    // Two different windows on the same row, deliberately. `used` is the run,
-    // measured from the top-up so it agrees with the tick. `hasSpending` is a
-    // question about the envelope's character rather than its current run, so
-    // it reaches back past the anchor — see SPENDING_LOOKBACK_DAYS.
-    if (dayKey >= spendingSince && dayKey <= todayKey && intent === 'purchase') hasSpending = true
-    if (dayKey < anchorDayKey) continue
     if (dayKey > todayKey) continue
-    usedCentavos = sumCentavos([usedCentavos, projectFinancial([row]).netSpendingCentavos])
+    const intent = intentOf(row)
+    if (intent === 'purchase' && dayKey >= spendingSince) hasSpending = true
+    if (dayKey < monthStart) continue
+    if (SPENDING.has(intent)) spending.push(row)
+    else if (MOVES.has(intent)) moves.push({ dayKey, centavos: row.amount_centavos })
+    else if (isNewMoney(row) && row.amount_centavos > 0)
+      newMoney.push({ dayKey, centavos: row.amount_centavos })
   }
 
-  // A receipt-day return can exceed purchases in this run. Keep the meter
-  // bounded while retaining signed net spending in reports.
-  usedCentavos = Math.max(0, usedCentavos)
+  const netMoved = sumCentavos(moves.map((move) => move.centavos))
+  // Returns can exceed the month's purchases (a refund for something bought last
+  // month). That is extra money to work with, not negative spending.
+  const usedCentavos = sumCentavos([
+    Math.max(0, projectFinancial(spending).netSpendingCentavos),
+    Math.max(0, -netMoved),
+  ])
   const setAsideCentavos = sumCentavos([balanceCentavos, usedCentavos])
-  if (balanceCentavos < 0 || setAsideCentavos <= 0) {
+  if (setAsideCentavos <= 0) {
     return {
       setAsideCentavos: 0,
       leftCentavos: balanceCentavos,
       usedCentavos,
       leftPct: 0,
+      paceCentavos: 0,
       pacePct: 0,
-      anchorDayKey,
       hasSpending,
     }
   }
 
-  const daysLeft = daysRemainingInMonth(todayKey)
-  // Days the run covers: anchor → month end, inclusive of both. An anchor in a
-  // previous month (no income yet this one) correctly stretches the line back
-  // past the 1st rather than pretending the run started there.
-  const runDays = Math.max(daysBetweenKeys(anchorDayKey, todayKey), 0) + daysLeft
+  // The share of money that arrived on `dayKey` which should outlast today.
+  // Counted to TONIGHT, not this morning: today's share is yours to spend, so
+  // buying lunch on payday must not read as already behind. It also makes the
+  // mark agree with the daily allowance — spend exactly today's allowance while
+  // on pace and the fill lands on the mark.
+  const isSpendingDay = days.dates.includes(todayKey)
+  const afterToday = Math.max(0, days.remaining - (isSpendingDay ? 1 : 0))
+  const shareLeft = (dayKey: string) => {
+    const before = days.dates.filter((date) => date >= dayKey && date < todayKey).length
+    const run = before + days.remaining
+    return run > 0 ? afterToday / run : 0
+  }
+
+  // Only the net amount moved in is money to pace, so its days are weighted by
+  // how much came in on each.
+  const movedIn = moves.filter((move) => move.centavos > 0)
+  const grossMovedIn = sumCentavos(movedIn.map((move) => move.centavos))
+  const keptShare = netMoved > 0 ? netMoved / grossMovedIn : 0
+
+  const arrivedLater = sumCentavos(newMoney.map((money) => money.centavos)) + Math.max(0, netMoved)
+  let pace = (setAsideCentavos - arrivedLater) * shareLeft(monthStart)
+  for (const money of newMoney) pace += money.centavos * shareLeft(money.dayKey)
+  for (const move of movedIn) pace += move.centavos * keptShare * shareLeft(move.dayKey)
+  const paceCentavos = Math.min(setAsideCentavos, Math.max(0, Math.floor(pace)))
 
   return {
     setAsideCentavos,
     leftCentavos: balanceCentavos,
     usedCentavos,
-    leftPct: (balanceCentavos / setAsideCentavos) * 100,
-    pacePct: (daysLeft / runDays) * 100,
-    anchorDayKey,
+    leftPct: (Math.max(0, balanceCentavos) / setAsideCentavos) * 100,
+    paceCentavos,
+    pacePct: (paceCentavos / setAsideCentavos) * 100,
     hasSpending,
   }
 }

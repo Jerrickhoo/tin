@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { envelopePace, lastInflowDayKey } from './envelope-month'
+import { allowancePerDay } from './allowance'
+import { selectedDays, type ScheduleEvent } from './budget'
+import { envelopePace } from './envelope-month'
+import type { FinancialMetadata, MovementIntent } from './financial'
 import type { EntryRow } from './groups'
 
 function row(over: Partial<EntryRow> = {}): EntryRow {
@@ -11,8 +14,7 @@ function row(over: Partial<EntryRow> = {}): EntryRow {
     category_id: 'food',
     amount_centavos: -10_000,
     note: null,
-    // 2026-07-24 08:00 Manila
-    occurred_at: '2026-07-24T00:00:00.000Z',
+    occurred_at: at('2026-07-24'),
     voided_at: null,
     void_reason: null,
     ...over,
@@ -20,259 +22,228 @@ function row(over: Partial<EntryRow> = {}): EntryRow {
 }
 
 /** Manila noon on a day key — never tipped into a neighbour by the +08:00 shift. */
-const at = (dayKey: string) => `${dayKey}T04:00:00.000Z`
+function at(dayKey: string) {
+  return `${dayKey}T04:00:00.000Z`
+}
+const income = (amount_centavos: number, dayKey: string) =>
+  row({ kind: 'income', amount_centavos, occurred_at: at(dayKey) })
+const expense = (centavos: number, dayKey: string) =>
+  row({ amount_centavos: -centavos, occurred_at: at(dayKey) })
+const move = (amount_centavos: number, dayKey: string) =>
+  row({ kind: 'transfer', amount_centavos, occurred_at: at(dayKey) })
+function withIntent(intent: MovementIntent, amount_centavos: number, dayKey: string) {
+  const id = crypto.randomUUID()
+  const financial: FinancialMetadata = {
+    version: 1,
+    intent,
+    operation_id: id,
+    chain_id: id,
+    recorded_at: at(dayKey),
+  }
+  return row({ amount_centavos, occurred_at: at(dayKey), financial })
+}
 
-describe('lastInflowDayKey', () => {
-  it('finds the most recent income, not the first', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ kind: 'income', amount_centavos: 30_000, occurred_at: at('2026-07-15') }),
-    ]
-    expect(lastInflowDayKey(rows, 'needs')).toBe('2026-07-15')
+/** Balance is derived from the same rows, as it is on Home. */
+function paceOf(rows: EntryRow[], todayKey: string, carried = 0, schedule?: ScheduleEvent) {
+  const balance = rows
+    .filter((r) => r.envelope_id === 'needs' && r.voided_at === null)
+    .reduce((sum, r) => sum + r.amount_centavos, carried)
+  const days = selectedDays(todayKey.slice(0, 7), todayKey, schedule, schedule)
+  return envelopePace(rows, 'needs', balance, todayKey, days)
+}
+
+describe('the bar: what is left of this month’s money', () => {
+  it('is full when nothing has been used', () => {
+    const pace = paceOf([income(70_000, '2026-07-01')], '2026-07-15')
+    expect(pace).toMatchObject({ setAsideCentavos: 70_000, usedCentavos: 0, leftPct: 100 })
   })
 
-  it('counts an opening balance, which is an adjustment', () => {
-    const rows = [
-      row({
-        kind: 'adjustment',
-        note: 'Opening balance',
-        amount_centavos: 50_000,
-        occurred_at: at('2026-07-03'),
-      }),
-    ]
-    expect(lastInflowDayKey(rows, 'needs')).toBe('2026-07-03')
+  it('counts money carried in from last month', () => {
+    const pace = paceOf([expense(20_000, '2026-07-04')], '2026-07-10', 80_000)
+    expect(pace).toMatchObject({ setAsideCentavos: 80_000, usedCentavos: 20_000, leftPct: 75 })
   })
 
-  it('ignores transfers, so covering an overdraft cannot reset the run', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ kind: 'transfer', amount_centavos: 20_000, occurred_at: at('2026-07-20') }),
-    ]
-    expect(lastInflowDayKey(rows, 'needs')).toBe('2026-07-01')
+  it('does not refill because a small amount came in', () => {
+    const before = [income(500_000, '2026-07-01'), expense(400_000, '2026-07-08')]
+    expect(paceOf(before, '2026-07-10').leftPct).toBe(20)
+    const after = paceOf([...before, income(2_000, '2026-07-10')], '2026-07-10')
+    expect(after.leftPct).toBeCloseTo(20.32, 2)
+    expect(after.usedCentavos).toBe(400_000)
   })
 
-  it('ignores a negative adjustment — a correction down is not a top-up', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ kind: 'adjustment', amount_centavos: -5_000, occurred_at: at('2026-07-18') }),
-    ]
-    expect(lastInflowDayKey(rows, 'needs')).toBe('2026-07-01')
+  it('drops when money is moved out, so a raided envelope does not read as full', () => {
+    const pace = paceOf([income(500_000, '2026-07-01'), move(-400_000, '2026-07-08')], '2026-07-10')
+    expect(pace).toMatchObject({ setAsideCentavos: 500_000, usedCentavos: 400_000, leftPct: 20 })
   })
 
-  it('ignores voided inflows and other envelopes', () => {
+  it('nets money moved out and back again', () => {
     const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({
-        kind: 'income',
-        amount_centavos: 30_000,
-        occurred_at: at('2026-07-20'),
-        voided_at: at('2026-07-21'),
-      }),
-      row({
-        kind: 'income',
-        envelope_id: 'wants',
-        amount_centavos: 9_000,
-        occurred_at: at('2026-07-22'),
-      }),
+      income(500_000, '2026-07-01'),
+      move(-100_000, '2026-07-05'),
+      move(100_000, '2026-07-06'),
     ]
-    expect(lastInflowDayKey(rows, 'needs')).toBe('2026-07-01')
+    expect(paceOf(rows, '2026-07-10')).toMatchObject({ usedCentavos: 0, leftPct: 100 })
   })
 
-  it('is null when nothing ever came in', () => {
-    expect(lastInflowDayKey([row()], 'needs')).toBeNull()
+  it('treats lent money as used until it is paid back', () => {
+    const lent = [
+      income(100_000, '2026-07-01'),
+      withIntent('lend_principal', -60_000, '2026-07-03'),
+    ]
+    expect(paceOf(lent, '2026-07-10').leftPct).toBe(40)
+    const repaid = [...lent, withIntent('principal_received', 60_000, '2026-07-09')]
+    expect(paceOf(repaid, '2026-07-10').leftPct).toBe(100)
+  })
+
+  it('treats a balance correction as neither a top-up nor spending', () => {
+    const correction = row({
+      kind: 'adjustment',
+      amount_centavos: -5_000,
+      occurred_at: at('2026-07-09'),
+    })
+    const pace = paceOf([income(70_000, '2026-07-01'), correction], '2026-07-10')
+    expect(pace).toMatchObject({ setAsideCentavos: 65_000, usedCentavos: 0, leftPct: 100 })
+  })
+
+  it('lets a refund lower what was used, and never below zero', () => {
+    const bought = [income(100_000, '2026-07-01'), expense(30_000, '2026-07-03')]
+    const partly = [...bought, withIntent('merchant_refund', 10_000, '2026-07-05')]
+    expect(paceOf(partly, '2026-07-10').usedCentavos).toBe(20_000)
+    const older = [
+      income(100_000, '2026-07-01'),
+      withIntent('merchant_refund', 10_000, '2026-07-05'),
+    ]
+    expect(paceOf(older, '2026-07-10')).toMatchObject({
+      setAsideCentavos: 110_000,
+      usedCentavos: 0,
+      leftPct: 100,
+    })
+  })
+
+  it('reports what was used when the envelope is drawn to exactly zero', () => {
+    const pace = paceOf([income(70_000, '2026-07-01'), expense(70_000, '2026-07-10')], '2026-07-16')
+    expect(pace).toMatchObject({ setAsideCentavos: 70_000, usedCentavos: 70_000, leftPct: 0 })
+  })
+
+  it('is empty, not backwards, when overdrawn', () => {
+    const pace = paceOf([income(70_000, '2026-07-01'), expense(80_000, '2026-07-10')], '2026-07-16')
+    expect(pace).toMatchObject({
+      setAsideCentavos: 70_000,
+      usedCentavos: 80_000,
+      leftCentavos: -10_000,
+      leftPct: 0,
+    })
+  })
+
+  it('returns zeroes when there is nothing to measure', () => {
+    const zeroes = { setAsideCentavos: 0, leftPct: 0, paceCentavos: 0, pacePct: 0 }
+    expect(paceOf([], '2026-07-16')).toMatchObject(zeroes)
+    expect(paceOf([], '2026-07-16', -5_000)).toMatchObject(zeroes)
+  })
+
+  it('ignores voids, other envelopes, other months and unreadable timestamps', () => {
+    const rows = [
+      income(70_000, '2026-07-01'),
+      { ...expense(25_000, '2026-07-10'), voided_at: at('2026-07-11') },
+      { ...expense(9_000, '2026-07-10'), envelope_id: 'wants' },
+    ]
+    const noise = [expense(5_000, '2026-06-30'), row({ occurred_at: 'not a date' })]
+    const days = selectedDays('2026-07', '2026-07-16')
+    const pace = envelopePace([...rows, ...noise], 'needs', 70_000, '2026-07-16', days)
+    expect(pace).toMatchObject({ setAsideCentavos: 70_000, usedCentavos: 0 })
   })
 })
 
-describe('envelopePace', () => {
-  it('reads full, on the tick, at the moment money lands', () => {
-    // The whole model rests on this: anchor day, nothing spent yet, so the bar
-    // and the tick must coincide at 100% and drain together from there.
-    const rows = [row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-15') })]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-15')
-    expect(pace.leftPct).toBe(100)
-    expect(pace.pacePct).toBe(100)
-    expect(pace.setAsideCentavos).toBe(70_000)
-    expect(pace.usedCentavos).toBe(0)
+describe('the mark: how low it can go tonight and still last the month', () => {
+  it('leaves today’s share spendable, so a payday purchase is not already behind', () => {
+    const rows = [income(310_000, '2026-07-01'), expense(10_000, '2026-07-01')]
+    const pace = paceOf(rows, '2026-07-01')
+    expect(pace.paceCentavos).toBe(300_000)
+    expect(pace.leftCentavos).toBe(300_000)
   })
 
-  it('holds left + used = setAside as an identity', () => {
+  it('agrees with the daily allowance: spending exactly that lands on the mark', () => {
+    const rows = [income(310_000, '2026-07-01'), expense(150_000, '2026-07-10')]
+    const pace = paceOf(rows, '2026-07-16')
+    const allowance = allowancePerDay(pace.leftCentavos, 16)
+    expect(pace.leftCentavos - allowance).toBe(pace.paceCentavos)
+  })
+
+  it('paces mid-month money from the day it arrived', () => {
+    // 20 days from the 12th to the 31st; after the 15th, 16 of them remain.
+    const pace = paceOf([income(200_000, '2026-07-12')], '2026-07-15')
+    expect(pace.paceCentavos).toBe(160_000)
+  })
+
+  it('still reads behind after a small top-up', () => {
     const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -25_000, occurred_at: at('2026-07-10') }),
+      income(500_000, '2026-07-01'),
+      expense(400_000, '2026-07-08'),
+      income(2_000, '2026-07-10'),
     ]
-    const pace = envelopePace(rows, 'needs', 45_000, '2026-07-20')
-    expect(pace.leftCentavos + pace.usedCentavos).toBe(pace.setAsideCentavos)
+    const pace = paceOf(rows, '2026-07-10')
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
   })
 
-  it('leaves an untouched savings envelope pinned at 100% as the tick slides away', () => {
-    // The case the old plan-share meter got exactly backwards: doing the right
-    // thing must read as ahead, with no flag telling it this is savings.
+  it('cannot be laundered by covering an overdraft from another envelope', () => {
     const rows = [
-      row({
-        kind: 'income',
-        envelope_id: 'savings',
-        amount_centavos: 20_000,
-        occurred_at: at('2026-07-01'),
-      }),
+      income(500_000, '2026-07-01'),
+      expense(520_000, '2026-07-18'),
+      move(120_000, '2026-07-20'),
     ]
-    const pace = envelopePace(rows, 'savings', 20_000, '2026-07-25')
-    expect(pace.leftPct).toBe(100)
-    expect(pace.pacePct).toBeLessThan(30)
-    expect(pace.hasSpending).toBe(false)
+    const pace = paceOf(rows, '2026-07-20')
+    expect(pace.leftPct).toBeCloseTo(16.13, 2)
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
   })
 
-  it('puts an evenly-drawn envelope on its tick', () => {
-    // 31-day month, anchored the 1st, day 16 → 16 days left of 31 = 51.6%.
-    // Spend 70000 → 36129 and the bar lands on the same figure.
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -33_871, occurred_at: at('2026-07-10') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 36_129, '2026-07-16')
-    expect(pace.pacePct).toBeCloseTo(51.61, 1)
-    expect(pace.leftPct).toBeCloseTo(51.61, 1)
+  it('reaches zero on the last day, when everything left is spendable', () => {
+    expect(paceOf([income(70_000, '2026-07-01')], '2026-07-31').paceCentavos).toBe(0)
   })
 
-  it('drops below the tick when overspending', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -60_000, occurred_at: at('2026-07-10') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 10_000, '2026-07-16')
-    expect(pace.leftPct).toBeLessThan(pace.pacePct)
+  it('follows the envelope’s own spending days, as its daily allowance does', () => {
+    // July 2026 has 23 weekdays. After Friday the 10th, 15 of them remain, and
+    // the weekend that follows asks for nothing.
+    const weekdays: ScheduleEvent = {
+      type: 'schedule',
+      key: 'schedule:needs',
+      previous_event_id: null,
+      envelope_id: 'needs',
+      month: '2026-07',
+      weekdays: [1, 2, 3, 4, 5],
+      remaining_days: null,
+      excluded: [],
+      extra: [],
+    }
+    const rows = [income(230_000, '2026-07-01')]
+    expect(paceOf(rows, '2026-07-10', 0, weekdays).paceCentavos).toBe(150_000)
+    expect(paceOf(rows, '2026-07-12', 0, weekdays).paceCentavos).toBe(150_000)
+    const noneLeft = { ...weekdays, remaining_days: 0 }
+    expect(paceOf(rows, '2026-07-10', 0, noneLeft).paceCentavos).toBe(0)
   })
 
-  it('starts a fresh run on the next top-up, ignoring spending before it', () => {
-    // Blown month, then payday on the 28th: the new drop is its own run and the
-    // ₱600 spent beforehand is not charged against it.
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -60_000, occurred_at: at('2026-07-10') }),
-      row({ kind: 'income', amount_centavos: 30_000, occurred_at: at('2026-07-28') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 40_000, '2026-07-28')
-    expect(pace.anchorDayKey).toBe('2026-07-28')
-    expect(pace.usedCentavos).toBe(0)
-    expect(pace.setAsideCentavos).toBe(40_000)
-    expect(pace.leftPct).toBe(100)
-    expect(pace.pacePct).toBe(100)
+  it('stays inside the bar when last month ended overdrawn', () => {
+    const pace = paceOf([income(500_000, '2026-07-30')], '2026-07-30', -50_000)
+    expect(pace.paceCentavos).toBeGreaterThanOrEqual(0)
+    expect(pace.paceCentavos).toBeLessThanOrEqual(pace.setAsideCentavos)
   })
+})
 
-  it('stretches the run back past the 1st when the last top-up was last month', () => {
-    // Paid 2026-06-20, now 2026-07-28: the run is 42 days, not 31, so the tick
-    // does not pretend the money arrived this month.
-    const rows = [row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-06-20') })]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-28')
-    expect(pace.anchorDayKey).toBe('2026-06-20')
-    // 4 days left of 42
-    expect(pace.pacePct).toBeCloseTo(9.52, 1)
-  })
-
-  it('falls back to the 1st when the window holds no inflow at all', () => {
-    const pace = envelopePace(
-      [row({ occurred_at: at('2026-07-10') })],
-      'needs',
-      5_000,
-      '2026-07-16',
-    )
-    expect(pace.anchorDayKey).toBe('2026-07-01')
-  })
-
-  it('returns zeroes for an overdrawn envelope rather than a backwards meter', () => {
-    const rows = [row({ amount_centavos: -80_000, occurred_at: at('2026-07-10') })]
-    const pace = envelopePace(rows, 'needs', -10_000, '2026-07-16')
-    expect(pace.leftPct).toBe(0)
-    expect(pace.pacePct).toBe(0)
-    expect(pace.setAsideCentavos).toBe(0)
-    expect(pace.leftCentavos).toBe(-10_000)
-  })
-
-  it('still reports the run for an envelope drawn to exactly zero', () => {
-    // Zero is a finished run, not an overdraft: the envelope really was given
-    // ₱700 and really did spend it. Lumping it in with the overdrawn case made
-    // Home print "₱0.00 set aside" on a card that had spent ₱700 that month.
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -70_000, occurred_at: at('2026-07-10') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 0, '2026-07-16')
-    expect(pace.setAsideCentavos).toBe(70_000)
-    expect(pace.usedCentavos).toBe(70_000)
-    expect(pace.leftPct).toBe(0)
-    expect(pace.pacePct).toBeGreaterThan(0)
-  })
-
-  it('returns zeroes for an envelope that was never funded, never spent', () => {
-    // setAside of 0 is a meter with no track — and, left unguarded, 0/0 = NaN
-    // straight into a width.
-    const pace = envelopePace([], 'needs', 0, '2026-07-16')
-    expect(pace.setAsideCentavos).toBe(0)
-    expect(pace.leftPct).toBe(0)
-    expect(pace.pacePct).toBe(0)
-  })
-
-  it('never draws past its own track, whatever the rows say', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -1, occurred_at: at('2026-07-02') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 69_999, '2026-07-16')
-    expect(pace.leftPct).toBeGreaterThan(0)
-    expect(pace.leftPct).toBeLessThanOrEqual(100)
-  })
-
-  it('flags spending from history even when the current run has none', () => {
-    // Drives the daily-rate line: this envelope IS spent from, it just has not
-    // been touched since payday, so the rate should still show. This is why the
-    // flag cannot be scoped to the run — Needs would hide its rate on payday,
-    // which is when the rate is most worth having.
-    const rows = [
-      row({ amount_centavos: -5_000, occurred_at: at('2026-07-05') }),
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-20') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-20')
+describe('hasSpending', () => {
+  it('holds across the turn of the month, when nothing has been spent yet', () => {
+    const pace = paceOf([expense(5_000, '2026-06-20')], '2026-07-01', 70_000)
     expect(pace.hasSpending).toBe(true)
     expect(pace.usedCentavos).toBe(0)
   })
 
   it('forgets spending older than the lookback, so one old raid stops speaking', () => {
-    // The other half of the same rule. The caller reads ~13 months for the
-    // streak, and scanning all of it meant a single withdrawal from Savings last
-    // November switched on a daily rate that never went away again.
-    const rows = [
-      row({ envelope_id: 'savings', amount_centavos: -20_000, occurred_at: at('2026-04-02') }),
-    ]
-    const pace = envelopePace(rows, 'savings', 50_000, '2026-07-16')
-    expect(pace.hasSpending).toBe(false)
+    expect(paceOf([expense(20_000, '2026-04-02')], '2026-07-16', 70_000).hasSpending).toBe(false)
   })
 
-  it('keeps the flag for spending inside the lookback but before the run', () => {
+  it('is not set by a transfer or a voided purchase', () => {
     const rows = [
-      row({ amount_centavos: -5_000, occurred_at: at('2026-06-20') }),
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-15') }),
+      move(-5_000, '2026-07-05'),
+      { ...expense(5_000, '2026-07-10'), voided_at: at('2026-07-11') },
     ]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-16')
-    expect(pace.hasSpending).toBe(true)
-    expect(pace.usedCentavos).toBe(0)
-  })
-
-  it('ignores voided expenses, so an undo corrects the meter at once', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ amount_centavos: -25_000, occurred_at: at('2026-07-10'), voided_at: at('2026-07-11') }),
-    ]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-16')
-    expect(pace.usedCentavos).toBe(0)
-    expect(pace.hasSpending).toBe(false)
-  })
-
-  it('ignores other envelopes and unreadable timestamps', () => {
-    const rows = [
-      row({ kind: 'income', amount_centavos: 70_000, occurred_at: at('2026-07-01') }),
-      row({ envelope_id: 'wants', amount_centavos: -9_000, occurred_at: at('2026-07-10') }),
-      row({ occurred_at: 'not a date' }),
-    ]
-    const pace = envelopePace(rows, 'needs', 70_000, '2026-07-16')
-    expect(pace.usedCentavos).toBe(0)
+    expect(paceOf(rows, '2026-07-16', 70_000).hasSpending).toBe(false)
   })
 })

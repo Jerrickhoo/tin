@@ -140,9 +140,6 @@ export function Budget() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-lg">Budget planning</h1>
-          <p className="mt-2 text-sm text-ink-soft">
-            Assignments and expected money, separate from actual activity.
-          </p>
         </div>
         <Link className={button} to="/">
           Home
@@ -204,14 +201,11 @@ export function Budget() {
           <strong>{formatPHP(assigned)}</strong>
         </p>
         <p className="text-sm text-ink-soft">
-          This is a reference to money already received. It is counted once in your actual accounts.
-          Unreserved carryover remains usable. Future assignments release by Manila month, even
-          while the app is closed.
+          Already counted in your accounts. Future assignments unlock at the start of the Manila
+          month.
         </p>
         {month > currentMonth && (
-          <p className="text-sm text-ink-mute">
-            Future budget · no spending comparison or projected income is included.
-          </p>
+          <p className="text-sm text-ink-mute">Excludes projected income.</p>
         )}
         {received.length === 0 &&
           expected.filter((r) => r.event.state === 'expected').length === 0 && (
@@ -246,10 +240,7 @@ export function Budget() {
       </section>
       <section className="card space-y-3 p-4">
         <h2 className="font-semibold">Expected allowance</h2>
-        <p className="text-sm text-ink-soft">
-          A plan only. Expected money adds ₱0 to your accounts and funds no budget until you confirm
-          receipt.
-        </p>
+        <p className="text-sm text-ink-soft">Available only after you confirm receipt.</p>
         <ExpectedForm
           key={`${month}:${editing?.id ?? 'new'}`}
           month={month}
@@ -321,14 +312,11 @@ export function Budget() {
           />
         </section>
       ) : (
-        <p className="text-sm text-ink-soft">
-          Choose an envelope to see its current available money and configure spending days. Savings
-          in other envelopes never enter that calculation.
-        </p>
+        <p className="text-sm text-ink-soft">Choose an envelope to set spending days.</p>
       )}
       <QuickCalculator />
       <Link className="inline-block text-sm text-accent underline" to="/history">
-        Open Actual activity →
+        View history
       </Link>
       {review && (
         <BottomSheet
@@ -692,9 +680,8 @@ function ScheduleForm({
       }}
     >
       <p className="text-sm text-ink-soft">
-        Weekdays apply to this envelope across months. Exceptions and the remaining-day override
-        apply only to {monthLabel(month)}. Today counts until you exclude it. A manual remaining-day
-        count stays fixed until you change or clear it.
+        Weekdays repeat monthly. Exceptions and manual counts apply only to {monthLabel(month)}.
+        Today counts unless excluded. Manual counts stay fixed.
       </p>
       <div className="flex flex-wrap gap-2">
         <button
@@ -804,9 +791,7 @@ function QuickCalculator() {
   return (
     <section className="card space-y-3 p-4">
       <h2 className="font-semibold">Quick allowance calculator</h2>
-      <p className="text-sm text-ink-soft">
-        Try an amount ÷ days. This never moves money or changes a saved schedule.
-      </p>
+      <p className="text-sm text-ink-soft">Preview only. Nothing is saved.</p>
       <label className="block text-sm">
         Calculator amount (₱)
         <input

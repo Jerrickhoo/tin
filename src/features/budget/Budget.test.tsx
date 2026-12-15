@@ -29,6 +29,7 @@ beforeEach(async () => {
   await db.envelopes.put({ ...env })
 })
 afterEach(async () => {
+  vi.useRealTimers()
   cleanup()
   await new Promise((resolve) => setTimeout(resolve, 30))
   await wipeLocalDb()
@@ -87,6 +88,9 @@ it('navigates future months, empty states, linked actual receipt and stored far-
   expect(await (await localDb()).entries.count()).toBe(2)
 })
 it('reviews and cancels an expectation without creating money, then confirms receipt only once', async () => {
+  // Confirming a receipt for today reads the device clock as well as the reporting clock.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now)
   open('/budget?month=2026-11')
   await screen.findByText('November 2026 · Budget view')
   fireEvent.change(screen.getByLabelText('Expected amount (₱)'), { target: { value: '3200' } })

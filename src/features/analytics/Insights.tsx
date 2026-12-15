@@ -1,3 +1,4 @@
+import { CategoryBar, CategoryDot, CategoryRing, MonthBars } from './ReportCharts'
 import { Link, useSearchParams } from 'react-router'
 import {
   daysInMonth,
@@ -20,7 +21,7 @@ import {
 import { useReview } from './useReview'
 
 const link = 'inline-block min-h-11 py-2 text-sm text-accent'
-const button = 'min-h-11 rounded-xl border border-line px-3 py-2 text-sm'
+const button = 'min-h-11 min-w-11 rounded-xl border border-line px-3 py-2 text-sm'
 export function Insights() {
   const { data, now, error, retry, limited } = useReview()
   const [params, setParams] = useSearchParams()
@@ -50,7 +51,7 @@ export function Insights() {
           Calendar
         </Link>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="review-month flex flex-wrap items-center gap-2">
         <button
           className={button}
           aria-label="Previous month"
@@ -60,7 +61,7 @@ export function Insights() {
           ‹
         </button>
         <label className="min-w-0 flex-1">
-          Review month
+          <span className="sr-only">Review month</span>
           <input
             className="block min-h-11 w-full min-w-0 rounded-xl border border-line bg-base px-2"
             type="month"
@@ -97,8 +98,7 @@ export function Insights() {
         <>
           {limited && (
             <p role="status" className="text-sm text-ink-soft">
-              Limited data: this device has incomplete or stale sync. Totals and availability may
-              change after syncing.
+              Limited data. Totals may change after sync.
             </p>
           )}
           {future && (
@@ -116,165 +116,199 @@ export function Insights() {
               spending.
             </p>
           )}
-          <section className="card space-y-3 p-4" aria-labelledby="spending-title">
+          <section className="ledger-section space-y-3" aria-labelledby="spending-title">
             <h2 id="spending-title" className="font-semibold">
               Spending & returns
             </h2>
-            <p className="text-sm text-ink-soft">
-              {from} through {to} · Manila effective dates{month === current ? ', through now' : ''}
-              .
-            </p>
+
+            <div className="comparison-bars">
+              {(
+                [
+                  ['Income', summary.incomeCentavos, 'var(--color-pos)'],
+                  ['Gross spending', summary.spendingCentavos, 'var(--color-accent)'],
+                ] as const
+              ).map(([name, amount, color]) => (
+                <dl key={name}>
+                  <Money label={name} value={amount} />
+                  <div className="comparison-track" aria-hidden>
+                    <div
+                      style={{
+                        background: color,
+                        width:
+                          (100 * amount) /
+                            Math.max(summary.incomeCentavos, summary.spendingCentavos, 1) +
+                          '%',
+                      }}
+                    />
+                  </div>
+                </dl>
+              ))}
+            </div>
             <dl className="space-y-2">
-              <Money label="Gross spending" value={summary.spendingCentavos} />
-              <Money label="Money returned" value={summary.returnedCentavos} />
+              <Money label="Returns" value={summary.returnedCentavos} />
               <Money label="Net spending" value={summary.netSpendingCentavos} />
-              <Money label="Ordinary income" value={summary.incomeCentavos} />
             </dl>
-            <p className="text-sm text-ink-soft">
-              Refunds and reimbursements reduce net spending on receipt day. Principal and transfers
-              are excluded. Adjustments {formatPHP(summary.adjustmentNetCentavos)} affect balances
-              separately.
-            </p>
-            {!future && previous && (
-              <p className="text-sm">
-                Previous gross {formatPHP(previous.summary.spendingCentavos)} · returned{' '}
-                {formatPHP(previous.summary.returnedCentavos)} · net{' '}
-                {formatPHP(previous.summary.netSpendingCentavos)} for {previous.month}-01 through{' '}
-                {previous.month}-{String(previous.through).padStart(2, '0')}.{' '}
-                {month === current && !previous.shorter
-                  ? 'Same elapsed calendar dates; today is still in progress.'
-                  : 'Full previous month; month lengths may differ.'}
+            <details className="report-details">
+              <summary className="text-sm font-medium text-ink-soft">
+                {future ? 'Calculation' : 'Details & comparison'}
+              </summary>
+              <p>
+                {from} – {to} · Manila dates
               </p>
-            )}
+              <p className="text-sm text-ink-soft">
+                Refunds and reimbursements reduce net spending on receipt day. Principal and
+                transfers are excluded. Adjustments {formatPHP(summary.adjustmentNetCentavos)}{' '}
+                affect balances separately.
+              </p>
+              {!future && previous && (
+                <p className="text-sm">
+                  Previous gross {formatPHP(previous.summary.spendingCentavos)} · returned{' '}
+                  {formatPHP(previous.summary.returnedCentavos)} · net{' '}
+                  {formatPHP(previous.summary.netSpendingCentavos)} for {previous.month}-01 through{' '}
+                  {previous.month}-{String(previous.through).padStart(2, '0')}.{' '}
+                  {month === current && !previous.shorter
+                    ? 'Same elapsed calendar dates; today is still in progress.'
+                    : 'Full previous month; month lengths may differ.'}
+                </p>
+              )}
+            </details>
             <Link className={link} to="/history" state={{ from, to }}>
-              View actual entries
+              View entries
             </Link>
           </section>
-          <section className="card space-y-3 p-4" aria-labelledby="categories-title">
+          <section className="ledger-section space-y-3" aria-labelledby="categories-title">
             <h2 id="categories-title" className="font-semibold">
               Top categories
             </h2>
-            <p className="text-sm text-ink-soft">
-              Share of gross purchases in {monthLabel(month)}. Returns are reported separately
-              above.
-            </p>
+
             {breakdown.slices.length ? (
-              <ul>
-                {breakdown.slices.map((slice) => {
-                  const category = data.categories.find((c) => c.id === slice.categoryId)
-                  return (
-                    <li className="border-t border-line" key={slice.key}>
-                      <Link
-                        className="flex min-h-11 flex-wrap items-center justify-between gap-2 py-2 text-sm text-accent"
-                        to="/history"
-                        state={{
-                          from,
-                          to,
-                          ...(slice.categoryId ? { categoryIds: [slice.categoryId] } : {}),
-                        }}
-                      >
-                        <span className="min-w-0 break-words">
-                          {slice.categoryId
-                            ? `${category?.name ?? 'Unknown category'}${category?.archived_at ? ' (archived)' : ''}`
-                            : slice.rolledUp
-                              ? `Other (${slice.rolledUp}) · all entries`
-                              : 'Uncategorized · all entries'}
-                        </span>
-                        <span>
-                          {formatPHP(slice.centavos)} · {(slice.shareBp / 100).toFixed(1)}%
-                        </span>
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
+              <>
+                <CategoryRing data={breakdown} />
+                <ul>
+                  {breakdown.slices.map((slice, index) => {
+                    const category = data.categories.find((c) => c.id === slice.categoryId)
+                    return (
+                      <li key={slice.key}>
+                        <Link
+                          className="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2.5 text-sm text-ink"
+                          to="/history"
+                          state={{
+                            from,
+                            to,
+                            ...(slice.categoryId ? { categoryIds: [slice.categoryId] } : {}),
+                          }}
+                        >
+                          <span className="min-w-0 break-words">
+                            <CategoryDot index={index} />
+                            {slice.categoryId
+                              ? `${category?.name ?? 'Unknown category'}${category?.archived_at ? ' (archived)' : ''}`
+                              : slice.rolledUp
+                                ? `Other (${slice.rolledUp}) · all entries`
+                                : 'Uncategorized · all entries'}
+                          </span>
+                          <span className="tabular-nums">
+                            {formatPHP(slice.centavos)} · {(slice.shareBp / 100).toFixed(1)}%
+                          </span>
+                          <CategoryBar index={index} shareBp={slice.shareBp} />
+                        </Link>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
             ) : (
               <p>No recorded purchases in this period.</p>
             )}
           </section>
-          <section className="card space-y-3 p-4" aria-labelledby="funds-title">
+          <section className="ledger-section space-y-3" aria-labelledby="funds-title">
             <h2 id="funds-title" className="font-semibold">
               Current money & commitments
             </h2>
-            <p className="text-sm text-ink-soft">
-              As of {manilaDayKey(now)}, independent of the selected review month. Account money and
-              envelope money describe the same funds.
-            </p>
             <dl className="space-y-2">
-              <Money label="Total account money" value={funds.cash} />
-              {(['reallife', 'online', 'untagged'] as MoneyBucket[]).map((key) => (
-                <Money key={key} label={getMoneyBucketLabel(key)} value={buckets[key]} />
-              ))}
-              <Money label="Held for future budgets" value={funds.held} />
-              <Money label="Reserved for goals & commitments" value={funds.reserved} />
-              <Money label="Free across envelopes" value={funds.free} />
-              <Money label="Envelope shortfall" value={funds.shortfall} />
+              <Money label="Total balance" value={funds.cash} />
+              <Money label="Available" value={funds.free} />
+              {funds.shortfall !== 0 && (
+                <Money label="Envelope shortfall" value={funds.shortfall} />
+              )}
+              {funds.unfunded !== 0 && (
+                <Money
+                  label={'Unfunded through ' + monthLabel(funds.through)}
+                  value={funds.unfunded}
+                />
+              )}
             </dl>
-            <p className="text-sm text-ink-soft">
-              Free funds in one envelope do not cover another envelope's shortfall until moved.
-              Settings observations are excluded.
-            </p>
-            <p className="text-sm">
-              Unpaid subscriptions, installments and dated debts I owe through{' '}
-              {monthLabel(funds.through)}, including overdue: funded {formatPHP(funds.funded)} ·
-              unfunded {formatPHP(funds.unfunded)}. Debts without due dates remain in Debts.
-            </p>
+            <details className="report-details">
+              <summary className="text-sm text-ink-soft">Balance breakdown</summary>
+              <dl className="space-y-2">
+                {(['reallife', 'online', 'untagged'] as MoneyBucket[]).map((key) => (
+                  <Money key={key} label={getMoneyBucketLabel(key)} value={buckets[key]} />
+                ))}
+                <Money label="Held for future budgets" value={funds.held} />
+                <Money label="Reserved for goals & bills" value={funds.reserved} />
+                <Money label={'Funded through ' + monthLabel(funds.through)} value={funds.funded} />
+              </dl>
+              <p>
+                As of {manilaDayKey(now)}. Accounts and envelopes show the same money. Settings
+                observations are excluded.
+              </p>
+              <p>
+                Commitments include overdue bills, installments and dated debts. See Debts for
+                undated balances.
+              </p>
+            </details>
             <div className="flex flex-wrap gap-x-4">
               <Link className={link} to={`/budget?month=${current}`}>
                 Current budget
               </Link>
               <Link className={link} to="/recurring">
-                Upcoming commitments
+                Upcoming
               </Link>
               <Link className={link} to="/debts">
                 Debts
               </Link>
               <Link className={link} to="/settings#current-money">
-                Account details
+                Accounts
               </Link>
             </div>
           </section>
-          <section className="card space-y-3 p-4" aria-labelledby="trend-title">
+          <section className="ledger-section space-y-3" aria-labelledby="trend-title">
             <h2 id="trend-title" className="font-semibold">
               Recent spending
             </h2>
-            <p className="text-sm text-ink-soft">
-              {month === current
-                ? 'Each month covers day 1 through the same elapsed day, capped at its last day. Today is still in progress.'
-                : 'Complete months; calendar lengths may differ.'}{' '}
-              Gross / returned / net. Zero means no recorded activity. No forecast.
-            </p>
+            {!future && <MonthBars trend={trend} partial={month === current} />}
             {future ? (
               <p>Trends become available when this period begins.</p>
             ) : (
-              <ul>
-                {trend.map((point) => (
-                  <li key={point.month} className="border-t border-line">
-                    <Link
-                      className="block min-h-11 py-2 text-sm text-accent"
-                      to="/history"
-                      state={{
-                        from: `${point.month}-01`,
-                        to: `${point.month}-${String(point.through).padStart(2, '0')}`,
-                      }}
-                    >
-                      {monthLabel(point.month)} · days 1–{point.through}
-                      {point.shorter ? ' (shorter month)' : ''}
-                      <span className="block">
-                        {formatPHP(point.summary.spendingCentavos)} /{' '}
-                        {formatPHP(point.summary.returnedCentavos)} /{' '}
-                        {formatPHP(point.summary.netSpendingCentavos)}
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+              <details className="report-details">
+                <summary className="text-sm text-ink-soft">Monthly amounts</summary>
+                <p>Gross / returned / net. Zero means no recorded activity.</p>
+                <ul>
+                  {trend.map((point) => (
+                    <li key={point.month} className="border-t border-line">
+                      <Link
+                        className="block min-h-11 py-2 text-sm text-accent"
+                        to="/history"
+                        state={{
+                          from: `${point.month}-01`,
+                          to: `${point.month}-${String(point.through).padStart(2, '0')}`,
+                        }}
+                      >
+                        {monthLabel(point.month)} · days 1–{point.through}
+                        {point.shorter ? ' (shorter month)' : ''}
+                        <span className="block">
+                          {formatPHP(point.summary.spendingCentavos)} /{' '}
+                          {formatPHP(point.summary.returnedCentavos)} /{' '}
+                          {formatPHP(point.summary.netSpendingCentavos)}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
           </section>
-          <details className="card p-4">
-            <summary className="min-h-11 cursor-pointer font-semibold">
-              Details · envelope flows
-            </summary>
+          <details className="ledger-section">
+            <summary className="min-h-11 cursor-pointer font-semibold">Envelope flows</summary>
             <p className="mb-3 text-sm text-ink-soft">
               {monthLabel(month)} actual signed flows include transfers and adjustments. They are
               not extra income or spending.

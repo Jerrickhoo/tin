@@ -698,7 +698,7 @@ export function AddSheet({
                 amountRef.current?.blur()
               }
             }}
-            className={`w-full min-w-0 border-0 bg-transparent py-1 text-center text-[2.75rem] leading-tight font-bold tabular-nums outline-none placeholder:text-ink-mute/40 focus:outline-none ${
+            className={`entry-amount w-full min-w-0 border-0 bg-transparent py-1 text-center text-[2.75rem] leading-tight font-bold tabular-nums outline-none placeholder:text-ink-mute/40 focus:outline-none ${
               amountOk ? tone.text : 'text-ink'
             }`}
           />
@@ -790,9 +790,8 @@ export function AddSheet({
 
       <div className="mt-4 flex flex-col gap-2">
         <label className="text-xs text-ink-mute">
-          Note (optional)
           <input
-            placeholder="What was it for?"
+            placeholder="Note (optional)"
             aria-label="Note"
             value={note}
             maxLength={500}
@@ -801,7 +800,7 @@ export function AddSheet({
           />
         </label>
         <label className="text-xs text-ink-mute">
-          Date (Manila; defaults to today)
+          Manila date
           <input
             aria-label="Manila date"
             type="date"
@@ -829,7 +828,7 @@ export function AddSheet({
                 setWhen(`${when.slice(0, 10)}T12:00`)
             }}
           />{' '}
-          Exact time known (Manila)
+          Set time
         </label>
         {exactTime && (
           <label className="text-xs text-ink-mute">
@@ -846,10 +845,7 @@ export function AddSheet({
             />
           </label>
         )}
-        <p className="text-xs text-ink-mute">
-          A chosen date without a known time uses noon in Manila. An untouched original timestamp is
-          preserved exactly.
-        </p>
+        {dateTouched && !exactTime && <p className="text-xs text-ink-mute">Uses noon in Manila.</p>}
         {!whenOk && (
           <p id="entry-date-error" role="alert" className="text-sm text-neg">
             Pick a date and time before saving.
@@ -914,12 +910,10 @@ export function AddSheet({
                       : `Save to ${prefilledCategory.name}`
                 }
               />
-              <p className="mt-4 mb-2.5 text-sm text-ink-soft">…or file it somewhere else:</p>
+              <p className="mt-4 mb-2.5 text-sm text-ink-soft">Other categories</p>
             </>
           ) : (
-            <p className="mb-2.5 text-sm text-ink-soft">
-              Tap a category to save — it picks the envelope for you.
-            </p>
+            <p className="mb-2.5 text-sm text-ink-soft">Tap a category to save.</p>
           )}
           {showCategoryFilter && (
             <div className="relative mb-2.5">
@@ -1001,9 +995,7 @@ export function AddSheet({
               <span aria-hidden>{otherOpen ? '▾' : '+'}</span>
               <span className="font-medium">Other</span>
             </button>
-            {categories.length === 0 && (
-              <p className="text-sm text-ink-mute">No categories yet — they seed on first login.</p>
-            )}
+            {categories.length === 0 && <p className="text-sm text-ink-mute">No categories yet.</p>}
             {/* `+ Other` sits inside the same wrap, so a filter that matches
                 nothing still leaves the way to CREATE the thing you just typed
                 right where your eye already is. */}
@@ -1017,9 +1009,7 @@ export function AddSheet({
 
           {otherOpen && (
             <div className="mt-3 rounded-2xl border border-accent/40 bg-base/40 p-3">
-              <p className="mb-2 text-sm text-ink-soft">
-                What was it? Tin keeps the name as a category, so next time it's a chip.
-              </p>
+              <p className="mb-2 text-sm text-ink-soft">New category</p>
               <div className="flex gap-2">
                 <input
                   value={otherEmoji}

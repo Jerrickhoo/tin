@@ -116,12 +116,10 @@ const describeOp = (op: OutboxOp): string => {
  */
 function SettingsGroup({
   title,
-  hint,
   id,
   children,
 }: {
   title: string
-  hint?: string
   id?: string
   children: ReactNode
 }) {
@@ -135,7 +133,6 @@ function SettingsGroup({
             band heading rather than another card's title */}
         <span aria-hidden className="h-px flex-1 bg-line" />
       </div>
-      {hint && <p className="-mt-1 text-xs text-ink-mute">{hint}</p>}
       {children}
     </section>
   )
@@ -149,7 +146,7 @@ function SettingsGroup({
  * pressable. On a phone that is a miss waiting to happen, and it is the most
  * common reason to open this screen at all.
  */
-function NavCard({ to, title, children }: { to: string; title: string; children: ReactNode }) {
+function NavCard({ to, title }: { to: string; title: string }) {
   return (
     <Link
       to={to}
@@ -161,7 +158,6 @@ function NavCard({ to, title, children }: { to: string; title: string; children:
           →
         </span>
       </span>
-      <span className="mt-1 text-sm text-ink-soft">{children}</span>
     </Link>
   )
 }
@@ -218,8 +214,8 @@ function OpeningBalancesCard() {
         </span>
         <span className="mt-1 text-sm text-ink-soft">
           {recorded
-            ? 'Recorded. Opening it again adds a second set — void the old group in History if you are correcting it.'
-            : "Tell Tin what's already in your GCash, split across envelopes. Writes adjustment entries, so the ledger stays honest."}
+            ? 'Recorded. Opening it again adds a second set.'
+            : 'Records starting amounts as adjustments.'}
         </span>
       </button>
       {/* mounted only while open, so each visit starts with empty inputs */}
@@ -415,9 +411,9 @@ function MoneyTargetInput({
       </div>
       <p className="mt-2 text-xs text-ink-soft">
         {centavos === null
-          ? 'Blank — Home shows the live ledger figure for this bucket.'
+          ? 'Using ledger balance.'
           : delta === 0
-            ? 'Matches what the ledger says for this bucket.'
+            ? 'Matches ledger balance.'
             : (delta ?? 0) > 0
               ? `${formatPHP(delta ?? 0)} below what the ledger says.`
               : `${formatPHP(Math.abs(delta ?? 0))} above what the ledger says.`}
@@ -533,11 +529,7 @@ function MoneySummarySection() {
         {lastChecks.reallife ? manilaDayKey(new Date(lastChecks.reallife)) : 'never'} · Online{' '}
         {lastChecks.online ? manilaDayKey(new Date(lastChecks.online)) : 'never'}
       </p>
-      <p className="mt-1 mb-3 text-sm text-ink-soft">
-        Home shows the ledger balances. Use Check balance to review an observation and record a
-        missing transaction, account classification or explicit adjustment. Saved targets below are
-        legacy references only; they never create money.
-      </p>
+      <p className="mt-1 mb-3 text-sm text-ink-soft">Saved targets don’t change your balance.</p>
       <div className="mb-3 rounded-2xl border border-line/70 bg-base/50 p-3">
         <p className="text-[0.65rem] font-semibold uppercase tracking-[0.24em] text-ink-mute">
           Available balance
@@ -1032,7 +1024,7 @@ export function Settings() {
       <header>
         <h1 className="font-display text-[1rem] text-ink">Settings</h1>
         <p className="mt-1.5 text-sm text-ink-mute">
-          Signed in as <span className="text-ink-soft">{session?.user.email}</span>
+          <span className="text-ink-soft">{session?.user.email}</span>
         </p>
       </header>
 
@@ -1043,7 +1035,7 @@ export function Settings() {
       {/* Order is by how often you come here for it, with the irreversible
           things last. Setup is the reason Settings gets opened; the danger zone
           is the reason it gets opened once. */}
-      <SettingsGroup title="Setup" hint="The parts of Tin you shape to your money.">
+      <SettingsGroup title="Setup">
         <ReminderPreferencesPanel />
         <label className="card block p-4 text-sm">
           Week starts on
@@ -1060,35 +1052,16 @@ export function Settings() {
             <option value="monday">Monday</option>
             <option value="sunday">Sunday</option>
           </select>
-          <span className="mt-2 block text-xs text-ink-mute">
-            Reporting and date entry use Manila time. This choice works offline and syncs with your
-            profile.
-          </span>
+          <span className="mt-2 block text-xs text-ink-mute">Manila time</span>
         </label>
-        <div className="grid gap-4 md:grid-cols-2">
-          <NavCard to="/envelopes" title="Envelopes & categories">
-            Change the 70/20/10 split, rename envelopes, add or archive categories. Past entries are
-            never re-allocated.
-          </NavCard>
+        <div className="settings-links grid gap-2 md:grid-cols-2">
+          <NavCard to="/envelopes" title="Envelopes & categories" />
           <OpeningBalancesCard />
-          <NavCard to="/budget" title="Budget planning">
-            Assign received income to future months, plan expected allowance, and choose spending
-            days per envelope.
-          </NavCard>
-          <NavCard to="/goals" title="Goals & allocations">
-            Reserve money within an envelope, split new income, and review monthly allocations.
-          </NavCard>
-          <NavCard to="/recurring" title="Upcoming">
-            Review subscriptions, installments and monthly allocations, or manage legacy auto-post
-            templates.
-          </NavCard>
-          <NavCard to="/import" title="Import a statement">
-            Backfill old transactions from a pasted table or CSV. Read on this device, reviewed row
-            by row, and never posted until you say so.
-          </NavCard>
-          <NavCard to="/split" title="Split playground">
-            The 70/20/10 math on its own, no login needed — handy for showing someone how it works.
-          </NavCard>
+          <NavCard to="/budget" title="Budget planning" />
+          <NavCard to="/goals" title="Goals & allocations" />
+          <NavCard to="/recurring" title="Upcoming" />
+          <NavCard to="/import" title="Import a statement" />
+          <NavCard to="/split" title="Split playground" />
         </div>
       </SettingsGroup>
 
@@ -1096,17 +1069,11 @@ export function Settings() {
         <MoneySummarySection />
       </SettingsGroup>
 
-      <SettingsGroup
-        title="Your data"
-        hint="Tin holds one copy of your ledger. These two are how you keep another."
-      >
+      <SettingsGroup title="Your data">
         <section className="card p-4">
-          <h3 className="font-display text-[0.6875rem] leading-relaxed">
-            Export — you are never locked in
-          </h3>
+          <h3 className="font-display text-[0.6875rem] leading-relaxed">Export ledger</h3>
           <p className="mt-1 mb-3 text-sm text-ink-soft">
-            Full ledger, voided entries included. Make it a monthly habit; the free tier keeps no
-            backups for you.
+            Includes voided entries. No automatic backups.
           </p>
           {reminder.due ? (
             <p className="mb-3 rounded-xl border border-accent/40 bg-raised px-3 py-2 text-sm text-accent">
@@ -1152,8 +1119,7 @@ export function Settings() {
         <section className="card p-4">
           <h3 className="font-display text-[0.6875rem] leading-relaxed">Log out</h3>
           <p className="mt-1 mb-3 text-sm text-ink-soft">
-            Clears this device's copy of your ledger as it goes, so the next person to open Tin here
-            sees nothing of yours.
+            Clears this device’s copy of your ledger.
           </p>
           <button
             type="button"

@@ -85,7 +85,7 @@ it('offers opening balances after a first expense, opens/cancels without money c
   expect(localStorage.getItem(OPENING_SKIPPED_KEY)).toBeTruthy()
   view.unmount()
   open()
-  await screen.findByRole('button', { name: /Needs/ })
+  await screen.findByRole('button', { name: /Needs: .*show these entries/ })
   expect(screen.queryByRole('button', { name: 'Record opening balances' })).toBeNull()
 })
 
@@ -95,7 +95,7 @@ it('retires the rendered offer for recorded openings and after three logged days
     ledgerRow('opening', { kind: 'adjustment', amount_centavos: 10000, note: 'Opening balance' }),
   )
   open()
-  await screen.findByRole('button', { name: /Needs/ })
+  await screen.findByRole('button', { name: /Needs: .*show these entries/ })
   expect(screen.queryByRole('button', { name: 'Record opening balances' })).toBeNull()
   await db.entries.clear()
   await db.entries.bulkAdd(
@@ -139,6 +139,107 @@ it('renders actual Cash/Online/untagged funds, excludes voids and future money, 
   expect(screen.getAllByText('₱200.02').length).toBeGreaterThan(0)
   expect(screen.getAllByText('₱300.03').length).toBeGreaterThan(0)
   expect(screen.queryByText('₱9,999.99')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: /Needs/ }))
+  fireEvent.click(screen.getByRole('button', { name: /Needs: .*show these entries/ }))
   expect((await screen.findByTestId('filter')).textContent).toContain('"envelopeIds":["needs"]')
+})
+
+it('shows the active spending envelope rate and keeps untouched savings out of the allowance', async () => {
+  const db = await localDb()
+  await db.envelopes.add({ ...env, id: 'reserve', name: 'Savings', sort_order: 1 })
+  await db.entries.bulkAdd([
+    ledgerRow('income', { kind: 'income', amount_centavos: 75000, category_id: null }),
+    ledgerRow('purchase', { occurred_at: now.toISOString() }),
+    ledgerRow('reserve', {
+      kind: 'income',
+      envelope_id: 'reserve',
+      category_id: null,
+      amount_centavos: 500000,
+    }),
+  ])
+  open()
+  const selector = await screen.findByLabelText('Allowance envelope')
+  expect(screen.getByText('Daily allowance').nextElementSibling?.textContent).toBe('₱100.00')
+  expect(screen.getByRole('img', { name: '₱700.00 free of ₱750.00 set aside' })).toBeTruthy()
+  const disclosure = screen.getByRole('button', { name: 'Needs details' })
+  expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByRole('link', { name: 'Goals' })).toBeNull()
+  fireEvent.click(disclosure)
+  expect(screen.getByRole('link', { name: 'Goals' }).getAttribute('href')).toBe(
+    '/goals?envelope=needs',
+  )
+  fireEvent.change(selector, { target: { value: 'reserve' } })
+  expect(screen.getByText('Available balance').nextElementSibling?.textContent).toBe('₱5,000.00')
+  expect(screen.queryByText('Daily allowance')).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: 'Savings net spending today ₱0.00' }))
+  expect(JSON.parse(screen.getByTestId('filter').textContent!)).toEqual({
+    from: '2026-10-25',
+    to: '2026-10-25',
+    envelopeIds: ['reserve'],
+  })
+})
+it('captions and paces the Needs bar, and leaves the Wants and Savings bars bare', async () => {
+  const db = await localDb()
+  await db.envelopes.bulkAdd([
+    { ...env, id: 'reserve', name: 'Savings', sort_order: 1 },
+    { ...env, id: 'wants', name: 'Wants', sort_order: 2 },
+  ])
+  const income = { kind: 'income', category_id: null, occurred_at: '2026-10-01T04:00:00Z' } as const
+  await db.entries.bulkAdd([
+    ledgerRow('needs-in', { ...income, amount_centavos: 310000 }),
+    ledgerRow('needs-out', { amount_centavos: -110000 }),
+    ledgerRow('reserve-in', { ...income, envelope_id: 'reserve', amount_centavos: 500000 }),
+    ledgerRow('wants-in', { ...income, envelope_id: 'wants', amount_centavos: 310000 }),
+    ledgerRow('wants-out', { envelope_id: 'wants', amount_centavos: -300000 }),
+  ])
+  open()
+  const card = async (name: string) =>
+    (await screen.findByRole('button', { name: `${name} details` })).closest('article')!
+  const needs = await card('Needs')
+  expect(needs.textContent).toContain('₱1,100.00 used of ₱3,100.00')
+  expect(needs.textContent).toContain('On pace')
+  expect(needs.querySelector('.meter-pace')).not.toBeNull()
+  expect(needs.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(
+    'Needs: ₱2,000.00 left of ₱3,100.00 this month',
+  )
+  for (const [name, balance, label] of [
+    ['Wants', '₱100.00', 'Wants: ₱100.00 left of ₱3,100.00 this month'],
+    ['Savings', '₱5,000.00', 'Savings: ₱5,000.00 left of ₱5,000.00 this month'],
+  ]) {
+    const bare = await card(name)
+    expect(bare.textContent).toBe(name + balance)
+    expect(bare.querySelector('.meter-pace')).toBeNull()
+    expect(bare.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(label)
+  }
+})
+it('says how far over pace an envelope is', async () => {
+  const db = await localDb()
+  await db.entries.bulkAdd([
+    ledgerRow('in', {
+      kind: 'income',
+      category_id: null,
+      amount_centavos: 310000,
+      occurred_at: '2026-10-01T04:00:00Z',
+    }),
+    ledgerRow('out', { amount_centavos: -300000 }),
+  ])
+  open()
+  // 6 of 31 days remain after the 25th: ₱600.00 should be left, ₱100.00 is.
+  expect(await screen.findByText('₱500.00 over pace')).toBeTruthy()
+})
+it('inspects spending days and opens only the selected Manila date in History', async () => {
+  const db = await localDb()
+  await db.entries.add(ledgerRow('purchase'))
+  open()
+  fireEvent.click(await screen.findByRole('button', { name: '30D' }))
+  expect(screen.getByRole('slider').getAttribute('max')).toBe('29')
+  fireEvent.click(screen.getByRole('button', { name: 'Month' }))
+  const slider = screen.getByRole('slider')
+  expect(slider.getAttribute('max')).toBe('24')
+  fireEvent.change(slider, { target: { value: '18' } })
+  expect(slider.getAttribute('aria-valuetext')).toContain('2026-10-19, net ₱50.00')
+  fireEvent.click(screen.getByRole('link', { name: /Day’s entries/ }))
+  expect(JSON.parse(screen.getByTestId('filter').textContent!)).toEqual({
+    from: '2026-10-19',
+    to: '2026-10-19',
+  })
 })
