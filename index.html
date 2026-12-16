@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="amber">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -9,9 +9,87 @@
     <meta name="theme-color" content="#10100f" />
     <meta name="description" content="Tin — a cozy 70/20/10 savings & spending tracker" />
     <title>Tin</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      .tin-launch {
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        align-content: center;
+        gap: 24px;
+        text-align: center;
+        color: var(--color-ink-soft, #d4cfc2);
+        background: radial-gradient(
+            circle closest-side,
+            color-mix(in srgb, var(--color-accent, #ffbd58) 7%, transparent),
+            transparent
+          )
+          var(--color-base, #10100f);
+      }
+      .tin-launch .tin-wordmark {
+        width: 112px;
+        color: var(--color-accent, #ffbd58);
+      }
+      .tin-launch [role='status'] {
+        margin: 0;
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+      }
+      .tin-launch [role='status']::before {
+        content: '';
+        display: block;
+        margin: 0 auto 14px;
+        width: 100px;
+        height: 4px;
+        border-radius: 4px;
+        background: linear-gradient(
+          to right,
+          var(--color-needs, #ffbd58) 69%,
+          transparent 69% 71%,
+          var(--color-savings, #79dbb2) 71% 89%,
+          transparent 89% 91%,
+          var(--color-wants, #b3a2ff) 91%
+        );
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .tin-launch [role='status']::before {
+          animation: tin-pulse 1s ease-in-out infinite alternate;
+        }
+        @keyframes tin-pulse {
+          to {
+            opacity: 0.45;
+          }
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <g id="tin-lettering" fill="currentColor">
+          <path
+            d="M2 20 6 4Q9 6 20 5L44 3l-4 16h-2q1-11-9-10l-7 29q-2 7 6 6l-.6 2H5l.5-2q5 0 7-7l7-28Q9 8 4 20Z"
+          />
+          <path d="M33 25q5-6 11-6 5 0 3 6l-5 15q-1 4 5-2l1 1q-5 8-12 8-5 0-3-7l5-15q1-4-4 1Z" />
+          <circle cx="46" cy="11" r="5" />
+          <path
+            d="M49 26q6-7 11-7 4 0 2 8 6-8 12-8 7 0 4 9l-4 12q-1 4 5-2l1 1q-5 8-12 8-5 0-3-7l4-13q1-5-3-2-5 4-7 11l-3 10h-9l7-21q1-4-4 2Z"
+          />
+        </g>
+      </defs>
+    </svg>
+    <div id="root">
+      <main class="tin-launch">
+        <svg class="tin-wordmark" viewBox="0 0 82 50" aria-hidden="true">
+          <use href="#tin-lettering" />
+        </svg>
+        <p role="status">Opening Tin&hellip;</p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

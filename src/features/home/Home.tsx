@@ -461,11 +461,14 @@ export function Home() {
           spent={spentToday.get(focused.id) ?? 0}
         />
       )}
-      {!cards && !error && <p role="status">Loading your budget…</p>}
-      <ReminderHint />
+      {!cards && !error && (
+        <p role="status" className="py-12 text-center text-sm text-ink-soft">
+          Loading your budget…
+        </p>
+      )}
       {cards && !error && (
         <>
-          {!empty && series && <SpendingChart {...series} envelope={focused} />}
+          <ReminderHint />
           <details className="balance-details">
             <summary className="flex items-center gap-3">
               <span className="mr-auto">Total balance</span>
@@ -490,6 +493,7 @@ export function Home() {
               </p>
             )}
           </details>
+          {!empty && series && <SpendingChart {...series} envelope={focused} />}
         </>
       )}
 
@@ -595,7 +599,7 @@ export function Home() {
         </button>
       )}
 
-      {!empty && backupReminder.due && (
+      {cards && !error && !empty && backupReminder.due && (
         <section className="flex items-center justify-between gap-3 text-sm">
           <p className="text-ink-soft">
             {backupReminder.neverExported

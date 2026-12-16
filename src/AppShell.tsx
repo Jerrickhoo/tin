@@ -1,3 +1,4 @@
+import { OpeningScreen } from './components/OpeningScreen'
 import { errorMessage } from './lib/errors'
 import {
   useCallback,
@@ -271,22 +272,7 @@ export function AppShell() {
   // Children must never read the previous account's resolved database gate.
   if (session && readyOwner !== session.user.id) {
     const failure = bootFailure?.owner === session.user.id ? bootFailure.message : null
-    return (
-      <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-4 px-6">
-        <p role={failure ? 'alert' : 'status'} className="text-ink-soft">
-          {failure ?? 'Opening your ledger…'}
-        </p>
-        {failure && (
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="press rounded-xl bg-accent px-4 py-3 font-semibold text-on-accent"
-          >
-            Try again
-          </button>
-        )}
-      </main>
-    )
+    return <OpeningScreen error={failure} />
   }
 
   return (

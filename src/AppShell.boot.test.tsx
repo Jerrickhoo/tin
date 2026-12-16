@@ -61,6 +61,7 @@ it('keeps the old ledger hidden while adopting another owner', async () => {
       }),
   )
   const view = render(tree())
+  expect(screen.getByRole('status').textContent).toBe('Opening Tin…')
   expect(screen.queryByText(/Ledger for/)).toBeNull()
   await waitFor(() => expect(mocks.open).toHaveBeenCalledWith('owner-a'))
   await act(async () => finish())

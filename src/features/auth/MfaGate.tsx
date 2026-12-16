@@ -1,3 +1,4 @@
+import { OpeningScreen } from '../../components/OpeningScreen'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { supabase } from '../../db/supabase'
 import { AuthShell, buttonClass, fieldClass } from './AuthShell'
@@ -39,13 +40,7 @@ export function MfaGate({ children }: { children: ReactNode }) {
     }
   }, [token])
 
-  if (!result || result.token !== token) {
-    return (
-      <main className="flex min-h-dvh items-center justify-center text-ink-mute">
-        <p>Checking the lock…</p>
-      </main>
-    )
-  }
+  if (!result || result.token !== token) return <OpeningScreen />
   if (result.gate === 'challenge') {
     return <MfaChallenge onVerified={() => setResult({ token, gate: 'ok' })} />
   }

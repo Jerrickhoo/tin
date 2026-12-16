@@ -1,13 +1,6 @@
-/** Lettering shared by the masthead and the little label on the tin. */
+/** The first paint, masthead and tin label share the paths in index.html. */
 function Lettering() {
-  return (
-    <g fill="currentColor">
-      <path d="M2 20 6 4Q9 6 20 5L44 3l-4 16h-2q1-11-9-10l-7 29q-2 7 6 6l-.6 2H5l.5-2q5 0 7-7l7-28Q9 8 4 20Z" />
-      <path d="M33 25q5-6 11-6 5 0 3 6l-5 15q-1 4 5-2l1 1q-5 8-12 8-5 0-3-7l5-15q1-4-4 1Z" />
-      <circle cx="46" cy="11" r="5" />
-      <path d="M49 26q6-7 11-7 4 0 2 8 6-8 12-8 7 0 4 9l-4 12q-1 4 5-2l1 1q-5 8-12 8-5 0-3-7l4-13q1-5-3-2-5 4-7 11l-3 10h-9l7-21q1-4-4 2Z" />
-    </g>
-  )
+  return <use href="#tin-lettering" />
 }
 
 export function Wordmark() {

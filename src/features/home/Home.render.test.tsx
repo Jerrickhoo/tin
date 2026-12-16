@@ -72,6 +72,14 @@ afterEach(async () => {
   await wipeLocalDb()
 })
 
+it('waits for the ledger before suggesting a backup', async () => {
+  await (await localDb()).entries.add(ledgerRow('coffee', { occurred_at: now.toISOString() }))
+  open()
+  expect(screen.getByText('Loading your budget…')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Export now' })).toBeNull()
+  expect(await screen.findByRole('button', { name: 'Export now' })).toBeTruthy()
+})
+
 it('offers opening balances after a first expense, opens/cancels without money changes, and remembers Skip', async () => {
   const db = await localDb()
   await db.entries.add(ledgerRow('coffee', { occurred_at: now.toISOString() }))
