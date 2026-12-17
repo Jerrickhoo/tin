@@ -394,8 +394,7 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  cursor: crosshair;
-  touch-action: pan-y;
+  pointer-events: none;
 }
 .spending-chart div:has(> .chart-slider:focus-visible) {
   outline: 2px solid var(--color-accent);
@@ -575,10 +574,6 @@
   font-size: 0.84rem;
   color: var(--color-ink-soft);
 }
-.chart-slider::-webkit-slider-thumb {
-  width: 12px;
-}
-
 .budget-envelope::after,
 .budget-receipts summary::after {
   content: '';

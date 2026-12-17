@@ -1,5 +1,6 @@
 import { SavingsTin, Wordmark } from '../../components/Tin'
 import { SpendingChart } from './SpendingChart'
+import { useSession } from '../auth/useSession'
 import type { EntryRow } from '../../lib/groups'
 import { AllowanceAmount } from '../budget/AllowanceAmount'
 import { errorMessage } from '../../lib/errors'
@@ -129,6 +130,7 @@ function writeOpeningSkipped(): void {
 }
 
 export function Home() {
+  const userId = useSession().session?.user.id
   const [checking, setChecking] = useState(false)
   const reportingNow = useReportingClock(),
     weekStart = useWeekStart()
@@ -493,7 +495,9 @@ export function Home() {
               </p>
             )}
           </details>
-          {!empty && series && <SpendingChart {...series} envelope={focused} />}
+          {!empty && series && (
+            <SpendingChart key={userId} userId={userId} {...series} envelope={focused} />
+          )}
         </>
       )}
 

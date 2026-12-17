@@ -1,8 +1,9 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { Link } from 'react-router'
 import { runningSpend, spendingDays } from '../../lib/spending-series'
 import type { EntryRow } from '../../lib/groups'
 import { formatPHP } from '../../lib/money'
+import { spendingPeriodKey } from '../../lib/local-keys'
 
 const shortDate = new Intl.DateTimeFormat('en-PH', {
   day: 'numeric',
@@ -11,11 +12,37 @@ const shortDate = new Intl.DateTimeFormat('en-PH', {
 })
 const dateLabel = (key: string) => shortDate.format(new Date(key + 'T00:00:00+08:00'))
 
+const PERIODS = ['7D', '30D', 'Month'] as const
+type Period = (typeof PERIODS)[number]
+
+function readPeriod(userId?: string): Period {
+  try {
+    const saved = userId && localStorage.getItem(spendingPeriodKey(userId))
+    return PERIODS.find((period) => period === saved) ?? '7D'
+  } catch {
+    return '7D'
+  }
+}
+
+const TAP_MS = 300
+const TAP_SLOP_PX = 8
+const PLOT_WIDTH = 300
+const INSET = 6
+const SPAN = PLOT_WIDTH - 2 * INSET
+
+type Press = { pointerId: number; clientX: number; clientY: number; timeStamp: number }
+
+function moved(start: Press, e: PointerEvent) {
+  return Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > TAP_SLOP_PX
+}
+
 export function SpendingChart({
+  userId,
   rows,
   asOf,
   envelope,
 }: {
+  userId?: string
   rows: EntryRow[]
   asOf: Date
   envelope?: { id: string; name: string }
@@ -28,8 +55,20 @@ export function SpendingChart({
     [rows, asOf, envelopeId],
   )
   const id = useId()
-  const [period, setPeriod] = useState('7D')
+  const [period, setPeriod] = useState(() => readPeriod(userId))
   const [picked, setPicked] = useState<string | null>(null)
+
+  function selectPeriod(next: Period) {
+    setPeriod(next)
+    setPicked(null)
+    try {
+      if (userId) localStorage.setItem(spendingPeriodKey(userId), next)
+    } catch {
+      // The chart still works when the browser blocks storage.
+    }
+  }
+
+  const press = useRef<Press | null>(null)
   const count = period === 'Month' ? Number(days.at(-1)!.date.slice(8)) : parseInt(period)
   const current = runningSpend(days.slice(-count))
   const previous = runningSpend(days.slice(-count * 2, -count))
@@ -40,7 +79,21 @@ export function SpendingChart({
   const values = [...current, ...previous].map((d) => d.total)
   const low = Math.min(0, ...values),
     high = Math.max(0, ...values)
-  const x = (i: number) => (count === 1 ? 294 : 6 + (288 * i) / (count - 1))
+  const x = (i: number) => INSET + (count === 1 ? SPAN : (SPAN * i) / (count - 1))
+
+  function finishTap(e: PointerEvent<SVGSVGElement>) {
+    const start = press.current
+    press.current = null
+    if (!start || start.pointerId !== e.pointerId || moved(start, e)) return
+    if (e.timeStamp - start.timeStamp > TAP_MS) return
+
+    const { left, width } = e.currentTarget.getBoundingClientRect()
+    if (!width) return
+    const plotX = ((e.clientX - left) / width) * PLOT_WIDTH
+    const fraction = Math.max(0, Math.min(1, (plotX - INSET) / SPAN))
+    setPicked(current[Math.round(fraction * (count - 1))].date)
+  }
+
   const y = (amount: number) => 108 - (98 * (amount - low)) / (high - low || 1)
   const line = (series: typeof current) =>
     (count === 1 ? 'M6 ' + y(0) : '') +
@@ -96,15 +149,12 @@ export function SpendingChart({
           </svg>
         </Link>
         <div className="periods" role="group" aria-label="Spending period">
-          {['7D', '30D', 'Month'].map((p) => (
+          {PERIODS.map((p) => (
             <button
               key={p}
               type="button"
               aria-pressed={period === p}
-              onClick={() => {
-                setPeriod(p)
-                setPicked(null)
-              }}
+              onClick={() => selectPeriod(p)}
             >
               {p}
             </button>
@@ -136,8 +186,18 @@ export function SpendingChart({
         <>
           <div className="relative mt-1">
             <svg
-              viewBox="0 0 300 118"
-              className="block w-full"
+              viewBox={`0 0 ${PLOT_WIDTH} 118`}
+              className="block w-full cursor-crosshair select-none"
+              onPointerDown={({ isPrimary, button, pointerId, clientX, clientY, timeStamp }) => {
+                press.current =
+                  isPrimary && button === 0 ? { pointerId, clientX, clientY, timeStamp } : null
+              }}
+              onPointerMove={(e) => {
+                if (press.current && moved(press.current, e)) press.current = null
+              }}
+              onPointerCancel={() => (press.current = null)}
+              onPointerLeave={() => (press.current = null)}
+              onPointerUp={finishTap}
               role="img"
               aria-label={
                 'Cumulative net spending through ' + focus.date + ' is ' + formatPHP(focus.total)
@@ -208,6 +268,7 @@ export function SpendingChart({
                 fill="var(--color-accent)"
               />
             </svg>
+            {/* Keep native keyboard and assistive controls without the range's press-to-drag behavior. */}
             <input
               className="chart-slider"
               aria-label="Inspect spending by day"

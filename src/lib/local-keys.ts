@@ -28,6 +28,9 @@ export const TEXTURE_KEY = 'tin.texture'
 /** Visual theme for this device (lib/theme.ts). */
 export const THEME_KEY = 'tin.theme'
 
+/** Keep only the display period across logouts, separately for each account on this device. */
+export const spendingPeriodKey = (userId: string) => `tin.spending-period.${userId}`
+
 /** Latest patch notes opened on this device; no account or ledger data. */
 export const PATCH_NOTES_READ_KEY = 'tin.patch-notes-read'
 
