@@ -16,14 +16,20 @@ import { ActionError } from '../lib/errors'
 import { uuidv5 } from '../lib/uuidv5'
 import type { MoneyType } from '../lib/money-type'
 
-export async function requireScheduleCapability() {
+export async function requireScheduleCapability(cycles = false) {
+  const key = cycles ? 'subscription_cycles_version' : 'schedules_version'
   const db = await localDb()
-  if ((await db.meta.get('schedules_version'))?.value === '1') return
+  if ((await db.meta.get(key))?.value === '1') return
   if (typeof navigator !== 'undefined' && navigator.onLine === false)
     throw new ActionError('schedule_upgrade')
-  const { data, error } = await supabase.rpc('schedules_capabilities')
+  const { data, error } = await supabase.rpc(
+    cycles ? 'subscription_cycles_capabilities' : 'schedules_capabilities',
+  )
   if (error || data !== 1) throw new ActionError('schedule_upgrade')
-  await db.meta.put({ key: 'schedules_version', value: '1' })
+  // Cycle support includes the original scheduling RPC. Cache both so a first
+  // weekly plan can also be paid or reserved offline on this device.
+  if (cycles) await db.meta.put({ key: 'schedules_version', value: '1' })
+  await db.meta.put({ key, value: '1' })
 }
 export function scheduleBase(key: string, previous: string | null = null) {
   return { id: crypto.randomUUID(), key, previous_event_id: previous }

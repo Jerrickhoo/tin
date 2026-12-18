@@ -177,33 +177,44 @@ export function subscriptionAffordability(
   now: Date,
   stale = false,
 ) {
-  const account = sumCentavos(
-    rows
-      .filter(
-        (r) =>
-          !r.voided_at &&
-          Date.parse(r.occurred_at) <= now.getTime() &&
-          r.money_type === item.definition.money_type,
+  return scheduleFunds(rows, audit, now).check(item, stale)
+}
+
+// Resolve each shared account and envelope once per snapshot, including long weekly histories.
+export function scheduleFunds(rows: readonly EntryRow[], audit: readonly LedgerAudit[], now: Date) {
+  const posted = rows.filter((r) => !r.voided_at && Date.parse(r.occurred_at) <= now.getTime())
+  const untagged = posted.some((r) => !r.money_type)
+  const accounts = new Map<string, number>()
+  const envelopes = new Map<string, number>()
+  function balance(key: string) {
+    if (!accounts.has(key))
+      accounts.set(
+        key,
+        sumCentavos(posted.filter((r) => r.money_type === key).map((r) => r.amount_centavos)),
       )
-      .map((r) => r.amount_centavos),
-  )
-  const untagged = rows.some(
-    (r) => !r.voided_at && Date.parse(r.occurred_at) <= now.getTime() && !r.money_type,
-  )
-  const budget = sumCentavos([
-    envelopeAvailability(rows, audit, item.definition.envelope_id, now).available,
-    -envelopeAvailability(rows, audit, item.definition.envelope_id, now).shortfall,
-    item.reserved,
-  ])
-  return {
-    account,
-    budget,
-    untagged,
-    stale,
-    affordable: !stale && account >= item.remaining && budget >= item.remaining,
-    accountShortfall: Math.max(0, item.remaining - account),
-    budgetShortfall: Math.max(0, item.remaining - budget),
+    return accounts.get(key)!
   }
+  function free(key: string) {
+    if (!envelopes.has(key)) {
+      const funds = envelopeAvailability(rows, audit, key, now)
+      envelopes.set(key, funds.available - funds.shortfall)
+    }
+    return envelopes.get(key)!
+  }
+  function check(item: ReturnType<typeof projectSchedules>[number], stale = false) {
+    const account = balance(item.definition.money_type)
+    const budget = sumCentavos([free(item.definition.envelope_id), item.reserved])
+    return {
+      account,
+      budget,
+      untagged,
+      stale,
+      affordable: !stale && account >= item.remaining && budget >= item.remaining,
+      accountShortfall: Math.max(0, item.remaining - account),
+      budgetShortfall: Math.max(0, item.remaining - budget),
+    }
+  }
+  return { check, balance, free }
 }
 
 /** P4 owns allocation execution; Upcoming reads its existing rule/month key. */

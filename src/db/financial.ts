@@ -14,6 +14,7 @@ import { applyLocalFinancialOperation, financialCapability, localDb } from './de
 import { probeFinancialCapability } from './remote'
 import { requireBudgetCapability } from './budget'
 import { requireGoalCapability } from './goals'
+import { scheduleEvents } from '../lib/schedules'
 import { requireScheduleCapability } from './schedules'
 import { afterBudgetAudit, afterOperationRows, plannedCapture } from '../lib/goal-operations'
 import { goalHeads } from '../lib/goals'
@@ -47,7 +48,11 @@ export function financialMetadata(
 export async function commitFinancial(operation: FinancialOperation): Promise<void> {
   await requireFinancialCapability()
   if (operation.schedule_events?.length || operation.audit?.some((a) => a.details.schedules))
-    await requireScheduleCapability()
+    await requireScheduleCapability(
+      [...(operation.schedule_events ?? []), ...scheduleEvents(operation.audit ?? [])].some(
+        (e) => e.type === 'schedule' && e.cycle !== undefined,
+      ),
+    )
   const db = await localDb(),
     replay = await db.financialJournal.get(operation.id)
   if (replay && !operation.goal_events) {

@@ -436,6 +436,46 @@ export async function checkSchedulesSql(db) {
   repost.rows[0].financial.chain_id = convertedGroup
   repost.rows[0].occurred_at = `${next}-01T04:00:00Z`
   await reject(repost)
+  // Multiple weekly renewals can share a month, but only the anchored dates are valid.
+  for (const cycle of ['weekly', 'quarterly', 'yearly']) {
+    const id = randomUUID()
+    const plan = {
+      ...definition,
+      id: randomUUID(),
+      schedule_id: id,
+      key: 'schedule:' + id,
+      kind: 'subscription',
+      cycle,
+      amounts: [1200],
+      fees: [0],
+      purchase_reviewed: false,
+    }
+    const bill = (date) => {
+      const period = cycle === 'weekly' ? date : date.slice(0, 7)
+      return base('occurrence', `due:${id}:${period}`, {
+        schedule_id: id,
+        definition_id: plan.id,
+        period,
+        due_on: date,
+        amount_centavos: 1200,
+        fee_centavos: 0,
+      })
+    }
+    await call(command([plan, bill(due)]))
+    if (cycle === 'weekly') await call(command([bill(month + '-08')]))
+    await reject(command([bill(cycle === 'weekly' ? month + '-09' : next + '-01')]))
+    await reject(
+      command([
+        {
+          ...plan,
+          id: randomUUID(),
+          previous_event_id: plan.id,
+          effective_month: next,
+          cycle: cycle === 'weekly' ? 'yearly' : 'weekly',
+        },
+      ]),
+    )
+  }
   // Account reset includes all schedule history and preserved converted templates.
   const resetTables = [
     'entries',

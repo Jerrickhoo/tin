@@ -120,3 +120,48 @@ it('recognizes an already-paid snapshot on mount while retaining genuinely futur
   fireEvent.click(screen.getByRole('button', { name: 'Refresh ledger' }))
   await waitFor(() => expect(screen.queryByRole('link', { name: 'Paid installment' })).toBeNull())
 })
+
+it('shows only unpaid subscription renewals in the Home widget and opens the dashboard', async () => {
+  const sub = {
+    ...definition,
+    name: 'Storage',
+    kind: 'subscription' as const,
+    purchase_reviewed: false,
+  }
+  const bill = { ...occurrenceFor(sub, '2026-10'), id: crypto.randomUUID() }
+  const saved = auditWithSchedules(
+    [],
+    [
+      sub,
+      bill,
+      {
+        type: 'reservation',
+        id: crypto.randomUUID(),
+        key: 'reservation:' + bill.key,
+        previous_event_id: null,
+        occurrence_key: bill.key,
+        amount_centavos: 3000,
+      },
+    ],
+  )
+  read.mockResolvedValue({ owner: 'owner', rows: [], obligations: [], audit: saved })
+  open()
+  const widget = await screen.findByRole('link', { name: /Upcoming subscriptions/ })
+  expect(widget.getAttribute('href')).toBe('/recurring?view=subscriptions')
+  expect(widget.textContent).toContain('₱30.00 reserved · ₱20.00 unreserved')
+  const paid = auditWithSchedules(saved, [
+    {
+      id: crypto.randomUUID(),
+      type: 'payment',
+      key: 'payment:' + chain,
+      previous_event_id: null,
+      purchase_chain_id: chain,
+      allocations: [{ occurrence_key: bill.key, amount_centavos: 5000 }],
+    },
+  ])
+  read.mockResolvedValue({ owner: 'owner', rows: [payment], obligations: [], audit: paid })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh ledger' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('link', { name: /Upcoming subscriptions/ })).toBeNull(),
+  )
+})
