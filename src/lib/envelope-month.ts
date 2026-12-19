@@ -23,6 +23,10 @@
 // arrived (see `paceCentavos`). A payday on the 12th is not expected to be half
 // gone by the 15th, and a ₱20 top-up moves the mark by about ₱20.
 //
+// Scheduled bills are used money but not paced money. Rent paid on the 1st is
+// the plan working, so counting it against a daily rate called a perfect month
+// "over pace" until the 30th. The mark spreads only what the bills left over.
+//
 // The fill is never a share of ALL money against the 70/20/10 plan. That was the
 // first version, and it punished a textbook month — see roadmap §11.1.
 //
@@ -81,7 +85,11 @@ export interface EnvelopePace {
 export interface SpendingDays {
   /** every spendable day key in the month, ascending */
   dates: readonly string[]
-  /** how many are left, today included; may be a count the user typed in */
+  /**
+   * How many are left, today included. May be a count the user typed in, which
+   * stays put until they change it. That still divides a balance, but it cannot
+   * be compared with the days already gone, so Home draws no mark for one.
+   */
   remaining: number
 }
 
@@ -125,6 +133,10 @@ function isNewMoney(row: EntryRow): boolean {
  * An overdrawn envelope keeps its real `setAside` with an empty fill. One with
  * nothing to measure (never funded, or still underwater from last month) returns
  * zeroes, because 0/0 is not a width.
+ *
+ * `billChains` are the purchases that paid a scheduled bill, from
+ * `billPaymentChains()` in lib/schedules.ts. They count as used and leave the
+ * mark alone.
  */
 export function envelopePace(
   rows: readonly EntryRow[],
@@ -132,9 +144,15 @@ export function envelopePace(
   balanceCentavos: number,
   todayKey: string,
   days: SpendingDays,
+  billChains: ReadonlySet<string> = new Set(),
 ): EnvelopePace {
   const monthStart = `${todayKey.slice(0, 7)}-01`
   const spendingSince = shiftDayKey(todayKey, -SPENDING_LOOKBACK_DAYS)
+
+  const isBill = (row: EntryRow) => billChains.has(row.financial?.chain_id ?? row.group_id)
+  // A return names the group it came from, not the chain, and the bill may have
+  // been paid in an earlier month, so this looks at every row.
+  const billGroups = new Set(rows.filter(isBill).map((row) => row.group_id))
 
   let hasSpending = false
   const spending: EntryRow[] = []
@@ -158,10 +176,14 @@ export function envelopePace(
   const netMoved = sumCentavos(moves.map((move) => move.centavos))
   // Returns can exceed the month's purchases (a refund for something bought last
   // month). That is extra money to work with, not negative spending.
-  const usedCentavos = sumCentavos([
-    Math.max(0, projectFinancial(spending).netSpendingCentavos),
-    Math.max(0, -netMoved),
-  ])
+  const netSpent = (of: EntryRow[]) => Math.max(0, projectFinancial(of).netSpendingCentavos)
+  const spentCentavos = netSpent(spending)
+  const usedCentavos = sumCentavos([spentCentavos, Math.max(0, -netMoved)])
+  // Bills net of their own returns: whatever everyday spending does not explain.
+  const everyday = spending.filter(
+    (row) => !isBill(row) && !billGroups.has(row.financial?.origin_group_id ?? ''),
+  )
+  const billsCentavos = Math.max(0, spentCentavos - netSpent(everyday))
   const setAsideCentavos = sumCentavos([balanceCentavos, usedCentavos])
   if (setAsideCentavos <= 0) {
     return {
@@ -195,9 +217,20 @@ export function envelopePace(
   const keptShare = netMoved > 0 ? netMoved / grossMovedIn : 0
 
   const arrivedLater = sumCentavos(newMoney.map((money) => money.centavos)) + Math.max(0, netMoved)
-  let pace = (setAsideCentavos - arrivedLater) * shareLeft(monthStart)
-  for (const money of newMoney) pace += money.centavos * shareLeft(money.dayKey)
-  for (const move of movedIn) pace += move.centavos * keptShare * shareLeft(move.dayKey)
+  const arrivals = [
+    { dayKey: monthStart, centavos: setAsideCentavos - arrivedLater },
+    ...newMoney,
+    ...movedIn.map((move) => ({ ...move, centavos: move.centavos * keptShare })),
+  ].sort((a, b) => a.dayKey.localeCompare(b.dayKey))
+  // Bills come out of the oldest money first, so a payday after the rent is
+  // still paced in full.
+  let billsToCover = billsCentavos
+  let pace = 0
+  for (const { dayKey, centavos } of arrivals) {
+    const covered = Math.min(billsToCover, Math.max(0, centavos))
+    billsToCover -= covered
+    pace += (centavos - covered) * shareLeft(dayKey)
+  }
   const paceCentavos = Math.min(setAsideCentavos, Math.max(0, Math.floor(pace)))
 
   return {

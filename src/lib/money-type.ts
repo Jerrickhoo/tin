@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 import { MONEY_TYPE_SNAPSHOT_KEY } from './local-keys'
 import type { EntryRow } from './groups'
 import { sumCentavos } from './financial'
@@ -205,7 +206,7 @@ export function moneyTypeSummaryFromTotals(
 
 export function readMoneyTypeSnapshot(): MoneyTypeSnapshot {
   try {
-    const raw = localStorage.getItem(MONEY_TYPE_SNAPSHOT_KEY)
+    const raw = localStorage.getItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY))
     if (!raw) return { online: null, reallife: null }
     const parsed = JSON.parse(raw) as Partial<MoneyTypeSnapshot>
     return {
@@ -219,7 +220,7 @@ export function readMoneyTypeSnapshot(): MoneyTypeSnapshot {
 
 export function writeMoneyTypeSnapshot(snapshot: MoneyTypeSnapshot): void {
   try {
-    localStorage.setItem(MONEY_TYPE_SNAPSHOT_KEY, JSON.stringify(snapshot))
+    localStorage.setItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY), JSON.stringify(snapshot))
   } catch {
     // private mode or blocked storage — the feature still works in memory
   }
@@ -236,7 +237,7 @@ export function writeMoneyTypeSnapshot(snapshot: MoneyTypeSnapshot): void {
  */
 export function clearMoneyTypeSnapshot(): void {
   try {
-    localStorage.removeItem(MONEY_TYPE_SNAPSHOT_KEY)
+    localStorage.removeItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY))
   } catch {
     /* nothing to clear if storage was never available */
   }

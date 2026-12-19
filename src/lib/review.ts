@@ -1,3 +1,4 @@
+import { scheduleFunds } from './schedule-operations'
 import { envelopeAvailability } from './budget'
 import { actualMonthRows } from './calendar'
 import { daysInMonth, manilaDayKey, manilaMonthKey, nextMonthKey, recentMonthKeys } from './dates'
@@ -35,18 +36,9 @@ export function currentFunds(data: ReviewSnapshot, now: Date) {
       i.occurrence.due_on.slice(0, 7) <= through &&
       !['paid', 'skipped', 'canceled'].includes(i.status),
   )
-  // Real overspending may remove reservation backing; other reservations take priority.
-  const funded = sumCentavos(
-    availability.map((a) => {
-      const reserved = sumCentavos(
-        due.filter((i) => i.definition.envelope_id === a.id).map((i) => i.reserved),
-      )
-      return Math.min(
-        reserved,
-        Math.max(0, sumCentavos([a.balance, -a.held, -(a.reserved ?? 0), reserved])),
-      )
-    }),
-  )
+  const snapshot = scheduleFunds(data.rows, data.audit, now)
+  const funded = sumCentavos(due.map(snapshot.backed))
+  const signedFree = sumCentavos(availability.map((a) => a.available - a.shortfall))
   const debts = projectDebts(
     data.obligations,
     data.rows.filter((r) => Date.parse(r.occurred_at) <= now.getTime()),
@@ -62,7 +54,8 @@ export function currentFunds(data: ReviewSnapshot, now: Date) {
     cash: sumCentavos(availability.map((a) => a.balance)),
     held: sumCentavos(availability.map((a) => a.held)),
     reserved: sumCentavos(availability.map((a) => a.reserved ?? 0)),
-    free: sumCentavos(availability.map((a) => a.available)),
+    free: Math.max(0, signedFree),
+    signedFree,
     shortfall: sumCentavos(availability.map((a) => a.shortfall)),
     funded,
     unfunded: sumCentavos([dueTotal, -funded]),

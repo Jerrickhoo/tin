@@ -1,3 +1,5 @@
+import { readBudgetSnapshot } from '../../db/budget'
+import { envelopeAvailability } from '../../lib/budget'
 import { errorMessage } from '../../lib/errors'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLedger, useToast, type AddPrefill } from '../../app-context'
@@ -42,12 +44,13 @@ import { splitByLargestRemainder } from '../../lib/split'
 import { isRequiredMoneyTypeSelected, type MoneyType } from '../../lib/money-type'
 import { MoneyTypePicker } from '../../components/MoneyTypePicker'
 import { addAccountTransfer, undoCorrection } from '../../db/financial'
-import { fromManilaInput, toManilaInput } from '../../lib/dates'
+import { dateOnlyInstant, fromManilaInput, toManilaInput } from '../../lib/dates'
 import { sumCentavos } from '../../lib/financial'
 import type { EntryRow } from '../../lib/groups'
 import { validMonth } from '../../lib/budget'
 
-type Mode = 'expense' | 'income' | 'transfer'
+const ENTRY_MODES = ['expense', 'income', 'transfer'] as const
+type Mode = (typeof ENTRY_MODES)[number]
 
 /** Date → value for <input type="datetime-local"> in the device's local time. */
 const toLocalInput = toManilaInput
@@ -130,13 +133,17 @@ export function AddSheet({
   const [toAccount, setToAccount] = useState<MoneyType>(
     prefill?.mode === 'transfer' ? (prefill.toAccount ?? 'reallife') : 'reallife',
   )
+  const [asOf, setAsOf] = useState(() => new Date())
   const [accountRows, setAccountRows] = useState<EntryRow[] | null>(null)
   useEffect(() => {
     if (mode !== 'transfer' || transferPurpose !== 'accounts') return
     let active = true
     fetchAllEntriesNewestFirst()
       .then((rows) => {
-        if (active) setAccountRows(rows)
+        if (active) {
+          setAsOf(new Date())
+          setAccountRows(rows)
+        }
       })
       .catch((error) => toast.show(errorMessage(error, 'load transfer balances'), 'error'))
     return () => {
@@ -249,7 +256,7 @@ export function AddSheet({
   // — so the two caret restorers never write the same tick.
   const { handleChange: onAmountChange } = useAmountField({
     onChange: setAmount,
-    allowPlus: true,
+    allowExpression: true,
     inputRef: amountRef,
   })
 
@@ -322,10 +329,29 @@ export function AddSheet({
           accountRows
             .filter(
               (row) =>
-                !row.voided_at && row.envelope_id === fromId && row.money_type === fromAccount,
+                !row.voided_at &&
+                Date.parse(row.occurred_at) <= asOf.getTime() &&
+                row.envelope_id === fromId &&
+                row.money_type === fromAccount,
             )
             .map((row) => row.amount_centavos),
         )
+  const sourceAfter =
+    sourceBalance === null || centavos === null
+      ? null
+      : sumCentavos([
+          sourceBalance,
+          -centavos,
+          ...(prefill?.predecessor ?? [])
+            .filter(
+              (r) =>
+                !r.voided_at &&
+                Date.parse(r.occurred_at) <= asOf.getTime() &&
+                r.envelope_id === fromId &&
+                r.money_type === fromAccount,
+            )
+            .map((r) => -r.amount_centavos),
+        ])
   // Only ever non-null for a genuine sum, so the working shows up when there is
   // working to show and the field is left alone the rest of the time.
   const expressionTerms = useMemo(() => amountExpressionTerms(amount), [amount])
@@ -333,10 +359,16 @@ export function AddSheet({
   // during render — `new Date('').toISOString()` throws, which used to take the
   // whole sheet down to the error boundary mid-entry. Invalid reads as null and
   // simply blocks the save.
-  const occurredAt = useMemo(() => {
+  const selectedInstant = useMemo(() => {
     if (!dateTouched) return initialInstant
+    if (!exactTime && fromManilaInput(when)) return dateOnlyInstant(when.slice(0, 10), asOf)
     return fromManilaInput(when)
-  }, [when, dateTouched, initialInstant])
+  }, [when, dateTouched, initialInstant, exactTime, asOf])
+  const future = !!selectedInstant && Date.parse(selectedInstant) > asOf.getTime()
+  const occurredAt = future ? null : selectedInstant
+  function confirmationTime(fallback: string) {
+    return !exactTime && when ? dateOnlyInstant(when.slice(0, 10)) : fallback
+  }
   const whenOk = occurredAt !== null
 
   const splitParts = useMemo(() => {
@@ -440,12 +472,42 @@ export function AddSheet({
    * moving a picker on the strength of one would be a second surprise stacked on
    * the error toast.
    */
-  async function run(fn: () => Promise<string>, okMessage: string, remember?: Partial<EntryPrefs>) {
+  async function approveExpense(envelopeId: string, amount: number) {
+    const snapshot = await readBudgetSnapshot()
+    const now = new Date()
+    const rows = snapshot.rows.filter(
+      (row) =>
+        !row.voided_at &&
+        Date.parse(row.occurred_at) <= now.getTime() &&
+        row.group_id !== prefill?.predecessor?.[0]?.group_id,
+    )
+    const funds = envelopeAvailability(rows, snapshot.audit, envelopeId, now)
+    const account = sumCentavos(
+      rows.filter((row) => row.money_type === moneyType).map((r) => r.amount_centavos),
+    )
+    const warnings = []
+    if (moneyType && account < amount)
+      warnings.push('Account short by ' + formatPHP(amount - account))
+    if (funds.available < amount)
+      warnings.push('Envelope short by ' + formatPHP(amount - funds.available + funds.shortfall))
+    return (
+      !warnings.length ||
+      window.confirm(
+        warnings.join('\n') + '\nRecord anyway? Cancel to change the account or amount.',
+      )
+    )
+  }
+  async function run(
+    fn: () => Promise<string | null>,
+    okMessage: string,
+    remember?: Partial<EntryPrefs>,
+  ) {
     if (saving.current) return
     saving.current = true
     setBusy(true)
     try {
       const groupId = await fn()
+      if (groupId === null) return
       if (remember) rememberEntryPrefs(remember)
       bump()
       // A short tick on save. The pressed-block styling promises a physical
@@ -468,15 +530,17 @@ export function AddSheet({
     if (!amountOk || occurredAt === null || busy || !moneyTypeReady) return
     const env = envById.get(category.envelope_id)
     void run(
-      () =>
-        addExpense({
-          amountCentavos: centavos,
-          category,
-          note,
-          occurredAt,
-          moneyType,
-          predecessor: prefill?.predecessor,
-        }),
+      async () =>
+        (await approveExpense(category.envelope_id, centavos))
+          ? addExpense({
+              amountCentavos: centavos,
+              category,
+              note,
+              occurredAt: confirmationTime(occurredAt),
+              moneyType,
+              predecessor: prefill?.predecessor,
+            })
+          : null,
       `−${formatPHP(centavos)} · ${category.name}${env ? ` (${env.name})` : ''}`,
     )
   }
@@ -501,6 +565,7 @@ export function AddSheet({
     const envelope = envById.get(otherEnvelope)
     void run(
       async () => {
+        if (!(await approveExpense(otherEnvelope, centavos))) return null
         const category =
           otherExisting ??
           (await ensureCategory({
@@ -512,7 +577,7 @@ export function AddSheet({
           amountCentavos: centavos,
           category,
           note,
-          occurredAt,
+          occurredAt: confirmationTime(occurredAt),
           moneyType,
           predecessor: prefill?.predecessor,
         })
@@ -541,7 +606,7 @@ export function AddSheet({
             totalCentavos: centavos,
             envelopes,
             note,
-            occurredAt,
+            occurredAt: confirmationTime(occurredAt),
             moneyType,
             targetEnvelopeId: selectedIncomeEnvelopeId,
             predecessor: prefill?.predecessor,
@@ -560,7 +625,7 @@ export function AddSheet({
           totalCentavos: centavos,
           envelopes,
           note,
-          occurredAt,
+          occurredAt: confirmationTime(occurredAt),
           moneyType,
           predecessor: prefill?.predecessor,
           preserveAllocation,
@@ -589,7 +654,7 @@ export function AddSheet({
             from: fromAccount,
             to: toAccount,
             note,
-            occurredAt,
+            occurredAt: confirmationTime(occurredAt),
             predecessor: prefill?.predecessor,
           }),
         `${formatPHP(centavos)} moved between accounts`,
@@ -604,7 +669,7 @@ export function AddSheet({
           fromEnvelopeId: fromId,
           toEnvelopeId: toId,
           note,
-          occurredAt,
+          occurredAt: confirmationTime(occurredAt),
           moneyType,
           predecessor: prefill?.predecessor,
         }),
@@ -647,6 +712,7 @@ export function AddSheet({
           aria-invalid={!whenOk}
           aria-describedby={!whenOk ? 'entry-date-error' : undefined}
           onChange={(e) => {
+            setAsOf(new Date())
             setDateTouched(true)
             setWhen(
               e.target.value
@@ -676,6 +742,7 @@ export function AddSheet({
             type="datetime-local"
             value={when}
             onChange={(event) => {
+              setAsOf(new Date())
               setDateTouched(true)
               setWhen(event.target.value)
             }}
@@ -683,10 +750,16 @@ export function AddSheet({
           />
         </label>
       )}
-      {dateTouched && !exactTime && <p className="text-xs text-ink-mute">Uses noon in Manila.</p>}
+      {dateTouched && !exactTime && (
+        <p className="text-xs text-ink-mute">
+          Today uses the time you save. Earlier dates use noon in Manila.
+        </p>
+      )}
       {!whenOk && (
         <p id="entry-date-error" role="alert" className="text-sm text-neg">
-          Pick a date and time before saving.
+          {future
+            ? 'For future activity, use Budget or Upcoming.'
+            : 'Pick a date and time before saving.'}
         </p>
       )}
     </div>
@@ -700,23 +773,29 @@ export function AddSheet({
       returnFocusTo={returnFocusTo}
     >
       <div
-        className={`flex gap-1 rounded-2xl border border-line/70 bg-base/60 p-1 ${mode === 'expense' ? 'mb-2' : 'mb-5'}`}
+        className={`rounded-2xl border border-line/70 bg-base/60 p-1 ${mode === 'expense' ? 'mb-2' : 'mb-5'}`}
       >
-        {(['expense', 'income', 'transfer'] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            disabled={!!prefill?.predecessor || busy}
-            onClick={() => setMode(m)}
-            className={`flex-1 rounded-xl py-2 text-sm capitalize transition-colors ${
-              mode === m
-                ? `bg-raised font-semibold ${MODE_TONE[m].text} shadow-[inset_0_1px_0_rgb(255_255_255/0.07)]`
-                : 'text-ink-mute'
-            }`}
-          >
-            {m}
-          </button>
-        ))}
+        <div className="relative grid grid-cols-3">
+          <span
+            aria-hidden
+            className="entry-mode-highlight pointer-events-none absolute inset-y-0 left-0 w-1/3 rounded-xl bg-raised shadow-[inset_0_1px_0_rgb(255_255_255/0.07)]"
+            style={{ transform: `translateX(${ENTRY_MODES.indexOf(mode) * 100}%)` }}
+          />
+          {ENTRY_MODES.map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={mode === m}
+              disabled={!!prefill?.predecessor || busy}
+              onClick={() => setMode(m)}
+              className={`relative rounded-xl py-2 text-sm capitalize motion-safe:transition-colors ${
+                mode === m ? `font-semibold ${MODE_TONE[m].text}` : 'text-ink-mute'
+              }`}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
       </div>
       {prefill?.predecessor && (
         <p role="status" className="mb-3 text-sm text-ink-soft">
@@ -785,20 +864,30 @@ export function AddSheet({
           field is asking you to trust arithmetic you cannot see — and the total
           is what actually gets saved, so it is the number that has to be on
           screen at the moment you commit. */}
-      {expressionTerms !== null && amountOk && (
-        <p className="mt-2 text-center text-sm text-ink-soft tabular-nums">
-          {expressionTerms.map((term) => centavosToAmountText(term)).join(' + ')}
+      {expressionTerms !== null && centavos !== null && (
+        <p aria-live="polite" className="mt-2 text-center text-sm text-ink-soft tabular-nums">
+          {expressionTerms.map((term, index) => {
+            const operator = term < 0 || Object.is(term, -0) ? ' − ' : ' + '
+            return (index === 0 ? '' : operator) + centavosToAmountText(term)
+          })}
           <span className="mx-1.5 text-ink-mute">=</span>
           <span className={`font-semibold ${tone.text}`}>{formatPHP(centavos)}</span>
         </p>
       )}
       {amount.trim() !== '' && !amountOk && (
-        <p className="mt-2 text-center text-sm text-neg">Up to two decimals, more than zero.</p>
+        <p className="mt-2 text-center text-sm text-neg">
+          {amount.endsWith('-')
+            ? 'Enter the amount to subtract.'
+            : centavos !== null
+              ? 'The total must be greater than zero.'
+              : 'Enter amounts with up to two decimal places.'}
+        </p>
       )}
 
       {mode === 'expense' && (
         <div className="mt-2">
           <MoneyTypePicker
+            label="Account"
             value={moneyType}
             required
             onChange={(value) => {
@@ -811,41 +900,30 @@ export function AddSheet({
           />
         </div>
       )}
-      {/* Touch only, and ONE block on purpose.
-          The row is outside the `padOpen` branch, so the escape hatch cannot be
-          rendered away: whatever can show the pad also shows the way off it.
-          That used to be a required prop on `Keypad`; it is structural here,
-          which is stronger, because it also holds while the pad is closed.
-
-          `+ add` sits here rather than in the pad for a reason that only shows
-          up on a phone: `inputMode="decimal"` gives a numeric keyboard with NO
-          `+` KEY, so a `+` that lived on the pad would make sums silently
-          impossible for anyone who had switched to the keyboard — which is
-          exactly the person who is already having trouble.
-
-          A laptop needs neither: the pad is slower than the number row, and a
-          hardware keyboard has a `+` on it. */}
+      {/* Keep both operators available with the phone's decimal keyboard,
+          which may have neither key. Prevent focus loss while editing at the caret. */}
       {coarse && (
         <>
-          <div className="mt-1 flex items-center justify-between gap-1">
-            <button
-              type="button"
-              // Not stealing focus is what keeps the caret — and, in keyboard
-              // mode, the keyboard itself — where they were.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setFolded(false)
-                onKeypadKey('+')
-              }}
-              aria-label="Add another amount to this one"
-              className="press min-h-9 rounded-lg border border-line bg-base/40 px-3 py-1.5 text-sm font-semibold text-ink-soft"
-            >
-              + add
-            </button>
+          <div className="mt-1 flex items-stretch justify-between gap-1">
+            {(['+', '-'] as const).map((operator) => (
+              <button
+                key={operator}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setFolded(false)
+                  onKeypadKey(operator)
+                }}
+                aria-label={operator === '+' ? 'Add amount' : 'Subtract amount'}
+                className="press min-h-11 flex-auto rounded-lg border border-line bg-base/40 px-1 py-1 text-xs font-semibold leading-tight text-ink-soft"
+              >
+                {operator === '+' ? '+ Add amount' : '− Subtract'}
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => chooseAmountMode(usePad ? 'keyboard' : 'keypad')}
-              className="press min-h-9 rounded-lg border border-line px-3 py-1.5 text-xs text-ink-mute"
+              className="press min-h-11 flex-auto rounded-lg border border-line bg-base/40 px-1 py-1 text-xs leading-tight text-ink-mute"
             >
               {usePad ? 'Use keyboard' : 'Use keypad'}
             </button>
@@ -855,9 +933,9 @@ export function AddSheet({
                 disabled={padOpen && !amountOk}
                 aria-expanded={padOpen}
                 onClick={() => setFolded(padOpen)}
-                className="min-h-11 px-1 text-sm font-semibold text-accent disabled:text-ink-mute"
+                className="min-h-11 flex-auto px-1 text-xs font-semibold leading-tight text-accent disabled:text-ink-mute"
               >
-                {padOpen ? 'Done' : 'Edit amount'}
+                {padOpen ? 'Hide keypad' : 'Edit amount'}
               </button>
             )}
           </div>
@@ -933,6 +1011,7 @@ export function AddSheet({
       {mode !== 'expense' && !(mode === 'transfer' && transferPurpose === 'accounts') && (
         <div className="mt-4 border-t border-line/70 pt-3">
           <MoneyTypePicker
+            label="Account"
             value={moneyType}
             onChange={setMoneyType}
             required
@@ -1150,9 +1229,9 @@ export function AddSheet({
           <p className="text-xs text-ink-mute">
             {prefill?.predecessor
               ? 'Leave blank to preserve the existing budget assignment.'
-              : 'Leave blank to use the received month.'}{' '}
-            Future assignments appear in your accounts immediately and stay held from the current
-            budget. Expected money belongs in Budget planning until it arrives.
+              : 'Leave blank to use the month you received the money.'}{' '}
+            If you choose a later month, the money shows in your account now but stays set aside
+            until then. Still waiting for it? Use “Expecting money?” in Budget.
           </p>
           {prefill?.predecessor && (
             <label className="text-sm">
@@ -1319,11 +1398,10 @@ export function AddSheet({
               />
               {sourceBalance !== null && fromId && amountOk && (
                 <p
-                  className={`text-sm tabular-nums ${sourceBalance - centavos < 0 ? 'text-neg' : 'text-ink-soft'}`}
+                  className={`text-sm tabular-nums ${(sourceAfter ?? 0) < 0 ? 'text-neg' : 'text-ink-soft'}`}
                 >
-                  Source in this envelope: {formatPHP(sourceBalance)} →{' '}
-                  {formatPHP(sumCentavos([sourceBalance, -centavos]))}.
-                  {sourceBalance - centavos < 0 ? ' This leaves a negative source balance.' : ''}
+                  Source in this envelope: {formatPHP(sourceBalance)} → {formatPHP(sourceAfter!)}.
+                  {(sourceAfter ?? 0) < 0 ? ' This leaves a negative source balance.' : ''}
                 </p>
               )}
             </>

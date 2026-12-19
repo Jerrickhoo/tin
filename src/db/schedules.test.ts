@@ -52,6 +52,7 @@ async function snapshot() {
 async function define(
   kind: ScheduleDefinition['kind'] = 'subscription',
   amounts = kind === 'subscription' ? [29900] : [100000, 100000, 100000],
+  cycle?: ScheduleDefinition['cycle'],
 ) {
   const id = crypto.randomUUID(),
     d: ScheduleDefinition = {
@@ -60,6 +61,7 @@ async function define(
       schedule_id: id,
       name: 'Plan',
       kind,
+      ...(cycle ? { cycle } : {}),
       envelope_id: env.id,
       category_id: cat.id,
       money_type: 'online',
@@ -320,6 +322,30 @@ describe('confirmed schedules, reservations and installment obligations', () => 
     expect(sum(restored.items.map((i) => i.remaining))).toBe(260003)
     expect(restored.items[1].reserved).toBe(100001)
     expect(restored.items[0].definition.envelope_id).toBe(newEnv.id)
+  })
+  it('restores weekly bills without merging two payments from the same month', async () => {
+    const db = await localDb()
+    await db.meta.put({ key: 'subscription_cycles_version', value: '1' })
+    await addIncome({ envelopes: [env], totalCentavos: 100000, moneyType: 'online' })
+    await define('subscription', [12500], 'weekly')
+    await pay(0, 12500)
+    await pay(1, 9000)
+    const before = await snapshot()
+    const backup = parseBundle(entriesToJson(before.rows, [env], [cat], { audit: before.audit }))
+    await wipeLocalDb()
+    await openForUser('weekly-restore')
+    await setFinancialCapability(true)
+    const restored = await localDb()
+    await restored.envelopes.add(env)
+    await restored.categories.add(cat)
+    await restored.meta.put({ key: 'subscription_cycles_version', value: '1' })
+    await applyRestore(await planRestoreFromBundle(backup))
+    const after = await snapshot()
+    expect(after.items.slice(0, 3).map((i) => [i.occurrence.period, i.paid, i.remaining])).toEqual([
+      ['2026-10-01', 12500, 0],
+      ['2026-10-08', 9000, 3500],
+      ['2026-10-15', 0, 12500],
+    ])
   })
   it('rolls back dependent offline payments on rejected schedule creation', async () => {
     const d = await define(),

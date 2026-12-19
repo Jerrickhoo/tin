@@ -30,6 +30,7 @@ export interface FinancialMetadata {
   corrects_group_id?: string | null
   obligation_id?: string | null
   origin_unknown?: boolean
+  reserve_return?: boolean
 }
 
 export interface Obligation {
@@ -118,9 +119,15 @@ export function parseFinancialMetadata(value: unknown): FinancialMetadata {
     'corrects_group_id',
     'obligation_id',
     'origin_unknown',
+    'reserve_return',
   ])
   if (Object.keys(data).some((key) => !known.has(key)))
     throw new RangeError('Unsupported financial metadata fields')
+  if (
+    data.reserve_return !== undefined &&
+    (data.reserve_return !== true || data.intent !== 'merchant_refund' || !data.origin_group_id)
+  )
+    throw new RangeError('A replacement needs a linked merchant return')
   const settlement = ['expense_reimbursement', 'principal_received', 'principal_paid'].includes(
     data.intent as string,
   )

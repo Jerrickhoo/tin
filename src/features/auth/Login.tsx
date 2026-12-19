@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router'
+import { OpeningScreen } from '../../components/OpeningScreen'
 import { supabase } from '../../db/supabase'
 import { AuthShell, buttonClass, fieldClass } from './AuthShell'
 import { useSession } from './useSession'
@@ -10,10 +11,12 @@ export function Login() {
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  if (!loading && session) return <Navigate to="/" replace />
+  if (loading) return <OpeningScreen />
+  if (session) return <Navigate to="/" replace />
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -32,18 +35,23 @@ export function Login() {
 
   return (
     <AuthShell
+      title="Welcome back"
       footer={
         <p>
-          <Link to="/signup" className="text-accent">
+          New to Tin?{' '}
+          <Link to="/signup" className="py-3 font-medium text-accent">
             Create an account
-          </Link>{' '}
-          <Link className="mt-2 block py-2" to="/split">
+          </Link>
+          <Link
+            className="split-guide mx-auto mt-4 flex min-h-11 w-fit items-center gap-2"
+            to="/split"
+          >
             70/20/10 guide
           </Link>
         </p>
       }
     >
-      <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <form onSubmit={onSubmit} className="flex flex-col gap-5">
         <label className="grid gap-2 text-sm font-medium">
           Email
           <input
@@ -67,17 +75,26 @@ export function Login() {
               Forgot password?
             </Link>
           </div>
-          <input
-            id="login-password"
-            type="password"
-            aria-label="Password"
-            required
-            autoComplete="current-password"
-            placeholder="••••••••"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={fieldClass}
-          />
+          <div className="relative">
+            <input
+              id="login-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              autoComplete="current-password"
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`${fieldClass} pr-18`}
+            />
+            <button
+              type="button"
+              className="absolute inset-y-0 right-0 w-16 text-ink-soft"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPassword(!showPassword)}
+            >
+              {showPassword ? 'Hide' : 'Show'}
+            </button>
+          </div>
         </div>
         {error && (
           <p role="alert" className="text-sm text-neg">

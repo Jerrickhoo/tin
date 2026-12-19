@@ -1,3 +1,4 @@
+import { scheduleFunds } from '../../lib/schedule-operations'
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { useLedger, useToast } from '../../app-context'
@@ -5,7 +6,10 @@ import { readDebtSnapshot } from '../../db/debts'
 import { manilaDayKey, shiftDayKey } from '../../lib/dates'
 import { errorMessage } from '../../lib/errors'
 import { useReportingClock } from '../../lib/reporting-clock'
-import { dueLabel } from '../../lib/schedules'
+import { formatPHP } from '../../lib/money'
+import { sumCentavos } from '../../lib/financial'
+import { isOutstanding } from '../../lib/subscriptions'
+import { dueLabel, projectSchedules } from '../../lib/schedules'
 import {
   readReminderPreferences,
   writeReminderPreferences,
@@ -56,6 +60,7 @@ function useReminders() {
     const refresh = () => {
       if (data) setPreferences(readReminderPreferences(data.owner))
     }
+    refresh()
     window.addEventListener('tin-reminders-changed', refresh)
     window.addEventListener('storage', refresh)
     return () => {
@@ -76,20 +81,56 @@ function useReminders() {
       ? reminderCandidates(data.rows, data.obligations, data.audit, now, preferences)
       : []
   const items = preferences ? visibleReminders(candidates, preferences, now) : []
-  return { preferences, update, items, candidates, now, error }
+  return { preferences, update, items, candidates, now, error, data }
 }
 
 export function ReminderHint() {
-  const { preferences, items } = useReminders()
+  const { preferences, items, data, now } = useReminders()
+  const end = shiftDayKey(manilaDayKey(now), 7)
+  const bills = data
+    ? projectSchedules(data.rows, data.audit, now).filter(
+        (i) =>
+          i.definition.kind === 'subscription' && isOutstanding(i) && i.occurrence.due_on <= end,
+      )
+    : []
+  const amount = sumCentavos(bills.map((i) => i.remaining))
+  const reserved = sumCentavos(bills.map((i) => i.reserved))
+  const backed = data ? sumCentavos(bills.map(scheduleFunds(data.rows, data.audit, now).backed)) : 0
+  const names = [...new Set(bills.map((i) => i.definition.name))]
   const count = items.filter((r) => preferences?.seen[r.id] !== r.token).length
-  return count ? (
-    <Link
-      className="min-h-11 rounded-xl border border-line p-3 text-sm text-accent"
-      to="/recurring#reminders"
-    >
-      {count} new {count === 1 ? 'reminder' : 'reminders'} · Open Upcoming
-    </Link>
-  ) : null
+  return (
+    <>
+      {bills.length > 0 && (
+        <Link
+          to="/recurring?view=subscriptions"
+          className="card card-interactive block space-y-1 p-4 text-sm"
+        >
+          <span className="flex flex-wrap justify-between gap-2">
+            <strong>Upcoming subscriptions ›</strong>
+            <strong className="text-accent">{formatPHP(amount)}</strong>
+          </span>
+          <span className="block truncate text-ink-soft">
+            {bills.length} {bills.length === 1 ? 'renewal' : 'renewals'} ·{' '}
+            {bills.some((i) => i.occurrence.due_on < manilaDayKey(now)) ? 'Overdue & ' : ''}Next 7
+            days
+          </span>
+          <span className="block truncate">{names.join(' · ')}</span>
+          <span className="block text-xs text-ink-soft">
+            {formatPHP(reserved)} reserved · {formatPHP(backed)} backed ·{' '}
+            {formatPHP(amount - backed)} uncovered
+          </span>
+        </Link>
+      )}
+      {count ? (
+        <Link
+          className="min-h-11 rounded-xl border border-line p-3 text-sm text-accent"
+          to="/recurring#reminders"
+        >
+          {count} new {count === 1 ? 'reminder' : 'reminders'} · Open Upcoming
+        </Link>
+      ) : null}
+    </>
+  )
 }
 
 export function ReminderQueue() {
@@ -107,7 +148,7 @@ export function ReminderQueue() {
         Your reminders{items.length ? ' · ' + items.length : ''}
       </summary>
       <p className="text-xs text-ink-soft">
-        Only for you, while Tin is open. Dismiss hides this stage until the due stage or remaining
+        Only for you, while Tin is open. A dismissed reminder can return when the due status or
         amount changes. Snooze hides an item for three Manila days.
       </p>
       <Link
@@ -168,7 +209,7 @@ export function ReminderQueue() {
                 update((p) => ({ ...p, dismissed: { ...p.dismissed, [r.id]: r.token } }))
               }
             >
-              Dismiss this stage
+              Dismiss for now
             </button>
             <button
               className={button}

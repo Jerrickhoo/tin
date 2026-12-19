@@ -103,8 +103,7 @@ export function Calendar() {
         <>
           {limited && (
             <p role="status" className="text-sm text-ink-soft">
-              Device snapshot: sync is incomplete or not fresh. Missing records may change these
-              totals.
+              This device may be missing recent entries. Totals may change after syncing.
             </p>
           )}
           <div className="grid grid-cols-7 gap-1" role="group" aria-label={monthLabel(month)}>

@@ -22,7 +22,7 @@ import { sanitizeAmountInput } from '../lib/money'
  * screen and the number stored can never disagree (§15.6). A normalised rewrite
  * is no longer what the user typed, so the caret goes to the end of it.
  *
- * `allowPlus` opens the field to `120+45` (§18.5) and is opt-in: the add sheet
+ * `allowExpression` opens the field to `120+45` or `500-120` and is opt-in: the add sheet
  * parses with `parseAmountExpression` and Settings does not, so a `+` there
  * would sit in the field looking accepted over a value that reads as null.
  *
@@ -34,12 +34,12 @@ import { sanitizeAmountInput } from '../lib/money'
 export function useAmountField({
   onChange,
   normalize,
-  allowPlus = false,
+  allowExpression = false,
   inputRef,
 }: {
   onChange: (next: string) => void
   normalize?: (sanitized: string) => string
-  allowPlus?: boolean
+  allowExpression?: boolean
   inputRef?: RefObject<HTMLInputElement | null>
 }) {
   const ownRef = useRef<HTMLInputElement>(null)
@@ -70,7 +70,7 @@ export function useAmountField({
   const handleChange = useCallback(
     (el: HTMLInputElement) => {
       const edit = sanitizeAmountInput(el.value, el.selectionStart ?? el.value.length, {
-        allowPlus,
+        allowExpression,
       })
       const next = normalize ? normalize(edit.value) : edit.value
       onChange(next)
@@ -83,7 +83,7 @@ export function useAmountField({
       pendingCaret.current = next === edit.value ? edit.caret : next.length
       setCaretTick((n) => n + 1)
     },
-    [onChange, normalize, allowPlus],
+    [onChange, normalize, allowExpression],
   )
 
   return { ref, handleChange }

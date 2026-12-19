@@ -37,6 +37,8 @@ export interface ResetSummary {
   streakSaves: number
   obligations?: number
   audit?: number
+  /** The reset is confirmed, but its list of deleted items never arrived. */
+  uncounted?: boolean
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`
@@ -52,6 +54,8 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
  * reset worked when it silently did not.
  */
 export function describeResetSummary(summary: ResetSummary): string {
+  if (summary.uncounted)
+    return 'Your account has been reset. The list of deleted items did not reach this device.'
   const parts = [
     summary.entries > 0 && plural(summary.entries, 'ledger row'),
     summary.envelopes > 0 && plural(summary.envelopes, 'envelope'),

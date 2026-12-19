@@ -1,4 +1,11 @@
-import { daysInMonth, manilaDayKey, manilaMonthKey, nextMonthKey } from './dates'
+import {
+  daysBetweenKeys,
+  shiftDayKey,
+  daysInMonth,
+  manilaDayKey,
+  manilaMonthKey,
+  nextMonthKey,
+} from './dates'
 import { assertPositiveCentavos, sumCentavos, intentOf, type LedgerAudit } from './financial'
 import { GOAL_UUID } from './goals'
 import type { EntryRow } from './groups'
@@ -9,6 +16,8 @@ interface Base {
   key: string
   previous_event_id: string | null
 }
+export const billingCycles = ['monthly', 'weekly', 'quarterly', 'yearly'] as const
+export type BillingCycle = (typeof billingCycles)[number]
 export interface ScheduleDefinition extends Base {
   type: 'schedule'
   schedule_id: string
@@ -17,6 +26,7 @@ export interface ScheduleDefinition extends Base {
   envelope_id: string
   category_id: string
   money_type: 'online' | 'reallife'
+  cycle?: Exclude<BillingCycle, 'monthly'>
   start_on: string
   day: number
   effective_month: string
@@ -108,6 +118,15 @@ export function parseScheduleEvent(raw: unknown): ScheduleEvent {
     throw new RangeError('Invalid schedule event')
   const e = raw as ScheduleEvent,
     allowed = ['id', 'key', 'previous_event_id', 'type', ...(fields[e.type] ?? [])]
+  if (e.type === 'schedule' && 'cycle' in e) {
+    if (
+      e.kind !== 'subscription' ||
+      !['weekly', 'quarterly', 'yearly'].includes(e.cycle ?? '') ||
+      e.legacy_template_id !== null
+    )
+      throw new RangeError('Invalid subscription cycle')
+    allowed.push('cycle')
+  }
   if (
     !Object.hasOwn(fields, e.type) ||
     Object.keys(e).length !== allowed.length ||
@@ -131,6 +150,7 @@ export function parseScheduleEvent(raw: unknown): ScheduleEvent {
       !['active', 'paused', 'canceled'].includes(e.state) ||
       !scheduleDay(e.start_on) ||
       !monthPattern.test(e.effective_month ?? '') ||
+      (e.cycle === 'weekly' && e.day !== Number(e.start_on.slice(8))) ||
       !Number.isInteger(e.day) ||
       e.day < 1 ||
       e.day > 31 ||
@@ -168,7 +188,9 @@ export function parseScheduleEvent(raw: unknown): ScheduleEvent {
   } else if (e.type === 'occurrence') {
     if (
       !GOAL_UUID.test(e.definition_id ?? '') ||
-      !/^(?:20\d{2}|21\d{2})-(?:0[1-9]|1[0-2])$|^[1-9]\d{0,2}$/.test(e.period ?? '') ||
+      (!monthPattern.test(e.period) &&
+        !scheduleDay(e.period) &&
+        !/^[1-9]\d{0,2}$/.test(e.period ?? '')) ||
       !scheduleDay(e.due_on)
     )
       throw new RangeError('Invalid occurrence')
@@ -241,6 +263,27 @@ export function definitionFor(
     replaced = new Set(eligible.map((d) => d.previous_event_id))
   return eligible.find((d) => !replaced.has(d.id))
 }
+// A weekly period is its Manila date. Month-based periods retain their original keys.
+export function subscriptionPeriods(d: ScheduleDefinition, month: string): string[] {
+  const start = d.start_on.slice(0, 7)
+  if (month < start || !monthPattern.test(month)) return []
+  if (d.cycle === 'weekly') {
+    const first = month + '-01'
+    const offset = ((daysBetweenKeys(first, d.start_on) % 7) + 7) % 7
+    const dates: string[] = []
+    for (let i = offset; i < daysInMonth(month); i += 7) {
+      const date = shiftDayKey(first, i)
+      if (date >= d.start_on) dates.push(date)
+    }
+    return dates
+  }
+  const distance =
+    (Number(month.slice(0, 4)) - Number(start.slice(0, 4))) * 12 +
+    Number(month.slice(5)) -
+    Number(start.slice(5))
+  const interval = d.cycle === 'yearly' ? 12 : d.cycle === 'quarterly' ? 3 : 1
+  return distance % interval === 0 ? [month] : []
+}
 export function occurrenceFor(
   d: ScheduleDefinition,
   period: string,
@@ -255,7 +298,10 @@ export function occurrenceFor(
     schedule_id: d.schedule_id,
     definition_id: d.id,
     period,
-    due_on: occurrenceInMonth(Number(month.slice(0, 4)), Number(month.slice(5)), d.day),
+    due_on:
+      d.cycle === 'weekly'
+        ? period
+        : occurrenceInMonth(Number(month.slice(0, 4)), Number(month.slice(5)), d.day),
     amount_centavos: d.amounts[index],
     fee_centavos: d.fees[index],
   }
@@ -291,6 +337,7 @@ export function projectSchedules(
   audit: readonly LedgerAudit[],
   now: Date,
   through = nextMonthKey(manilaMonthKey(now)),
+  includeNext = false,
 ): DueItem[] {
   const events = scheduleEvents(audit),
     heads = scheduleHeads(audit),
@@ -319,9 +366,38 @@ export function projectSchedules(
     ) {
       const d = definitionFor(versions, month)
       if (!d || d.state !== 'active') continue
-      const o = occurrenceFor(d, d.kind === 'subscription' ? month : String(i + 1))
-      if (o.due_on < d.start_on || (d.cutover_on && o.due_on < d.cutover_on)) continue
-      if (!occurrences.has(o.key)) occurrences.set(o.key, o)
+      for (const period of d.kind === 'subscription'
+        ? subscriptionPeriods(d, month)
+        : [String(i + 1)]) {
+        const o = occurrenceFor(d, period)
+        if (o.due_on < d.start_on || (d.cutover_on && o.due_on < d.cutover_on)) continue
+        if (!occurrences.has(o.key)) occurrences.set(o.key, o)
+      }
+    }
+    // Include the next renewal even if this plan starts well beyond the calendar window.
+    if (
+      includeNext &&
+      current.kind === 'subscription' &&
+      current.state === 'active' &&
+      ![...occurrences.values()].some((o) => !o.id && o.due_on >= today)
+    ) {
+      let future = [nextMonthKey(through), current.effective_month, current.start_on.slice(0, 7)]
+        .sort()
+        .at(-1)!
+      findNext: while (monthPattern.test(future)) {
+        for (const period of subscriptionPeriods(current, future)) {
+          const next = occurrenceFor(current, period)
+          if (
+            next.due_on >= current.start_on &&
+            (!current.cutover_on || next.due_on >= current.cutover_on) &&
+            !occurrences.has(next.key)
+          ) {
+            occurrences.set(next.key, next)
+            break findNext
+          }
+        }
+        future = nextMonthKey(future)
+      }
     }
     for (const o of occurrences.values()) {
       const d = versions.find((v) => v.id === o.definition_id)
@@ -397,6 +473,16 @@ export function commitmentReserved(
       .map((o) => o.reserved),
   )
 }
+/**
+ * Purchase chains that paid a scheduled bill. A chain rather than a group, so a
+ * corrected payment stays a payment.
+ */
+export function billPaymentChains(audit: readonly LedgerAudit[]): Set<string> {
+  const chains = new Set<string>()
+  for (const e of scheduleHeads(audit).values())
+    if (e.type === 'payment') chains.add(e.purchase_chain_id)
+  return chains
+}
 /** Full-history validation also runs before import and before publishing a pull. */
 export function validateScheduleHistory(
   audit: readonly LedgerAudit[],
@@ -418,6 +504,7 @@ export function validateScheduleHistory(
       if (
         old?.type === 'schedule' &&
         (old.kind !== e.kind ||
+          old.cycle !== e.cycle ||
           old.start_on !== e.start_on ||
           old.envelope_id !== e.envelope_id ||
           old.legacy_template_id !== e.legacy_template_id ||
@@ -441,7 +528,8 @@ export function validateScheduleHistory(
         d.state !== 'active' ||
         (d.kind === 'installment' &&
           (Number(e.period) < 1 || Number(e.period) > d.amounts.length)) ||
-        (d.kind === 'subscription' && !monthPattern.test(e.period))
+        (d.kind === 'subscription' &&
+          !subscriptionPeriods(d, e.due_on.slice(0, 7)).includes(e.period))
       )
         throw new RangeError('Missing occurrence definition')
       const expected = occurrenceFor(d, e.period)

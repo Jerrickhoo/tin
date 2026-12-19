@@ -1,3 +1,4 @@
+import { goalHeads } from '../../lib/goals'
 import { useEffect, useRef, useState } from 'react'
 import { BottomSheet } from '../../components/BottomSheet'
 import { MoneyTypePicker } from '../../components/MoneyTypePicker'
@@ -42,6 +43,8 @@ export function FinancialSheet({
     [historical, setHistorical] = useState(false),
     [remaining, setRemaining] = useState<number | null>(null)
   const saving = useRef(false)
+  const [reserveReturn, setReserveReturn] = useState(false)
+  const [goalChains, setGoalChains] = useState(new Set<string>())
   const [originId, setOriginId] = useState(
     request.mode === 'refund' ? (request.origin?.groupId ?? '') : '',
   )
@@ -54,9 +57,23 @@ export function FinancialSheet({
       fetchEnvelopes(),
       fetchAllEntriesNewestFirst(),
       localDb().then((db) => db.obligations.toArray()),
+      localDb().then((db) => db.audit.toArray()),
     ])
-      .then(([envs, rows, claims]) => {
+      .then(([envs, rows, claims, audit]) => {
         if (!active) return
+        const heads = [...goalHeads(audit).values()]
+        setGoalChains(
+          new Set(
+            heads.flatMap((e) =>
+              e.type === 'purchase' &&
+              heads.some(
+                (g) => g.type === 'goal' && g.goal_id === e.goal_id && g.state === 'active',
+              )
+                ? [e.purchase_chain_id]
+                : [],
+            ),
+          ),
+        )
         setEnvelopes(envs)
         setBasis({ rows, claims })
         setPurchases(
@@ -101,6 +118,12 @@ export function FinancialSheet({
     settle: 'Record repayment',
     principal: 'Lend or borrow',
   }[request.mode]
+  const original = purchases.find((g) => g.groupId === originId)?.legs[0]
+  const canReserve =
+    !!original &&
+    !unknownOrigin &&
+    original.envelope_id === envelope &&
+    goalChains.has(original.financial?.chain_id ?? original.group_id)
   async function save() {
     if (
       saving.current ||
@@ -124,7 +147,11 @@ export function FinancialSheet({
           note,
           occurredAt: date === manilaDayKey(new Date()) ? new Date().toISOString() : at,
           ...(request.mode === 'refund'
-            ? { originGroupId: unknownOrigin ? undefined : originId, originUnknown: unknownOrigin }
+            ? {
+                reserveReturn: canReserve && reserveReturn,
+                originGroupId: unknownOrigin ? undefined : originId,
+                originUnknown: unknownOrigin,
+              }
             : { obligationId: request.obligation.id }),
         })
       else
@@ -155,6 +182,21 @@ export function FinancialSheet({
   return (
     <BottomSheet open onClose={onClose} label={title}>
       <h2 className="font-display text-sm">{title}</h2>
+      {request.mode === 'refund' &&
+        original &&
+        !unknownOrigin &&
+        (canReserve ? (
+          <label>
+            <input
+              type="checkbox"
+              checked={reserveReturn}
+              onChange={(e) => setReserveReturn(e.target.checked)}
+            />{' '}
+            Reserve the return for a replacement. Leave unchecked to keep the money free.
+          </label>
+        ) : (
+          <p>Returns stay free unless an active goal and the original envelope are selected.</p>
+        ))}
       {request.mode === 'refund' && !request.origin && (
         <div className="mt-3 text-sm">
           <label>
@@ -193,7 +235,7 @@ export function FinancialSheet({
       )}
       {recoveryCap !== null && (
         <p className="mt-3 text-sm">
-          {request.mode === 'settle' ? 'Still owed' : 'Available for this recovery or claim'}:{' '}
+          {request.mode === 'settle' ? 'Still owed' : 'Amount left to refund or claim'}:{' '}
           {formatPHP(recoveryCap)}
         </p>
       )}
@@ -223,7 +265,7 @@ export function FinancialSheet({
               checked={historical}
               onChange={(event) => setHistorical(event.target.checked)}
             />{' '}
-            Opening historical debt; no money moves now
+            This is an existing debt. Record only what’s still owed and leave my balances unchanged.
           </label>
           <p className="mt-2 text-xs text-ink-mute">
             {historical

@@ -379,7 +379,88 @@ describe('atomic financial operations on the real mirror and outbox', () => {
     expect((await db.obligations.get(debt))?.voided_at).not.toBeNull()
     expect(projectFinancial(await rows()).accountDeltaCentavos).toBe(0)
     await expect(changeFinancialStatus(payment, 'restore')).rejects.toMatchObject({
-      actionFailure: 'financial_cap',
+      actionFailure: 'financial_linked',
     })
   })
+})
+
+it.each(['receivable_principal', 'payable_principal'] as const)(
+  'reverses %s with the cash movement and protects repayments',
+  async (type) => {
+    const db = await localDb()
+    const cash = {
+      envelopeId: cat.envelope_id,
+      moneyType: 'online' as const,
+      occurredAt: new Date().toISOString(),
+    }
+    const debt = await addObligation({ type, amountCentavos: 200000, cash })
+    const group = (await db.obligations.get(debt))!.origin_group_id!
+    const payment = await addRecovery({ ...cash, amountCentavos: 20000, obligationId: debt })
+    await expect(changeFinancialStatus(group, 'void')).rejects.toThrow()
+    await changeFinancialStatus(payment, 'void')
+    await changeFinancialStatus(group, 'void')
+    await expect(changeFinancialStatus(payment, 'restore')).rejects.toThrow()
+    await expect(changeFinancialStatus(group, 'restore')).rejects.toThrow()
+    expect((await db.obligations.get(debt))?.voided_at).toBeTruthy()
+    await addObligation({ type, amountCentavos: 20000, cash })
+    expect(projectFinancial(await rows())).toMatchObject({
+      accountDeltaCentavos: type === 'payable_principal' ? 20000 : -20000,
+      incomeCentavos: 0,
+      netSpendingCentavos: 0,
+    })
+  },
+)
+it('allows correction after voiding the last live refund and refuses a stale restoration', async () => {
+  const group = await addExpense({ amountCentavos: 150000, category: cat })
+  const refund = await addRecovery({
+    originGroupId: group,
+    amountCentavos: 30000,
+    envelopeId: cat.envelope_id,
+    moneyType: 'online',
+  })
+  await changeFinancialStatus(refund, 'void')
+  await addExpense({
+    amountCentavos: 20000,
+    category: cat,
+    predecessor: (await rows()).filter((r) => r.group_id === group),
+  })
+  await expect(changeFinancialStatus(refund, 'restore')).rejects.toThrow()
+  expect(projectFinancial(await rows()).netSpendingCentavos).toBe(20000)
+})
+it('restores a lone opening debt without a cash entry', async () => {
+  const db = await localDb()
+  await addObligation({ type: 'payable_principal', amountCentavos: 80000 })
+  const bundle = parseBundle(
+    entriesToJson([], [], [], {
+      obligations: await db.obligations.toArray(),
+      audit: await db.audit.toArray(),
+    }),
+  )
+  await clearLocalDataForReset('financial-owner')
+  await setFinancialCapability(true)
+  const plan = await planRestoreFromBundle(bundle)
+  expect(plan.newCount).toBeGreaterThan(0)
+  await applyRestore(plan)
+  expect((await db.obligations.toArray())[0].amount_centavos).toBe(80000)
+  expect((await planRestoreFromBundle(bundle)).newCount).toBe(0)
+})
+
+it('retires rejected dependencies while syncing an unrelated purchase once', async () => {
+  const { drainOutbox } = await import('./outbox')
+  const group = await addExpense({ amountCentavos: 10000, category: cat })
+  await changeFinancialStatus(group, 'void')
+  const independent = await addExpense({ amountCentavos: 20000, category: cat })
+  const pushed: string[] = []
+  await drainOutbox(async (op) => {
+    if (op.op !== 'financial') throw new Error('unexpected legacy command')
+    if (op.operation.rows[0]?.group_id === group) {
+      await rejectFinancialOperation(op.operation.id, 'test rejection')
+      throw new Error('terminal')
+    }
+    pushed.push(op.operation.rows[0].group_id)
+  })
+  expect(pushed).toEqual([independent])
+  const db = await localDb()
+  expect(await db.outbox.count()).toBe(0)
+  expect(await db.financialJournal.where('status').equals('conflict').count()).toBe(2)
 })

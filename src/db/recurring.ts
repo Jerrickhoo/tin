@@ -1,3 +1,4 @@
+import { ledgerSession, checkLedgerSession } from './ledger-session'
 import { errorMessage } from '../lib/errors'
 // Recurring templates + the catch-up poster (ROADMAP Phase 5). Posting IDs are
 // UUIDv5 of (template, due date, leg) — two devices catching up the same due
@@ -6,14 +7,14 @@ import { errorMessage } from '../lib/errors'
 
 import { supabase } from './supabase'
 import { fetchCategories, fetchEnvelopes, insertPostedRows, postedGroupExists } from './entries'
-import { isOffline } from './sync'
-import { manilaDayKey } from '../lib/dates'
+import { isOffline, syncNow } from './sync'
+import { dateOnlyInstant, manilaDayKey } from '../lib/dates'
 import { assertSplittable } from '../lib/shares'
 import { splitByLargestRemainder } from '../lib/split'
-import { dueDateOccurredAt, dueDatesUpTo, firstRunOnOrAfter, nextRunAfter } from '../lib/recurring'
+import { dueDatesUpTo, firstRunOnOrAfter, nextRunAfter } from '../lib/recurring'
 import { TIN_RECURRING_NAMESPACE, uuidv5 } from '../lib/uuidv5'
 import type { MoneyType } from '../lib/money-type'
-import { localDb } from './dexie'
+import { forgetRejected, localDb } from './dexie'
 import { scheduleHeads, type ScheduleDefinition } from '../lib/schedules'
 import { scheduleBase } from './schedules'
 import { canonicalJson } from '../lib/financial'
@@ -198,10 +199,44 @@ export interface CatchUpResult {
   warnings: string[]
 }
 
+/** Where one posting stands after a sync. */
+async function postingState(groupId: string): Promise<'saved' | 'waiting' | 'refused'> {
+  const db = await localDb()
+  const waiting = await db.outbox
+    .filter(({ payload }) => {
+      const rows =
+        payload.op === 'financial'
+          ? payload.operation.rows
+          : payload.op === 'insert_entries'
+            ? payload.rows
+            : []
+      return rows.some((row) => row.group_id === groupId)
+    })
+    .count()
+  if (waiting) return 'waiting'
+  if (await postedGroupExists(groupId)) return 'saved'
+  return (await refusedDrafts(groupId)).length ? 'refused' : 'saved'
+}
+
+/** Refused drafts of one automatic posting. */
+async function refusedDrafts(groupId: string): Promise<string[]> {
+  const db = await localDb()
+  const drafts = await db.financialJournal.where('status').equals('conflict').toArray()
+  return drafts
+    .filter(
+      ({ operation }) =>
+        operation.action === 'post' &&
+        operation.rows.length > 0 &&
+        operation.rows.every((row) => row.group_id === groupId),
+    )
+    .map((item) => item.id)
+}
+
 /** Post everything due through today (Manila). Safe to run on every app open.
  *  Offline it does nothing — templates live on the server, and a missed run
  *  simply catches up on the next online open (that's the whole design). */
 export async function runCatchUp(): Promise<CatchUpResult> {
+  const session = ledgerSession
   if (isOffline()) {
     return { postedCount: 0, postedGroupIds: [], descriptions: [], warnings: [] }
   }
@@ -238,19 +273,19 @@ export async function runCatchUp(): Promise<CatchUpResult> {
     // open instead of silently losing those months. One failure ends this
     // template's run (hence `break`, not `continue`) — that also keeps the
     // warning to one line per template rather than one per missed month.
-    let lastPosted: string | null = null
+    const landed: { due: string; groupId: string; isNew: boolean }[] = []
     let blocked: string | null = null
 
     for (const due of dueDates) {
       const groupId = await uuidv5(TIN_RECURRING_NAMESPACE, `${template.id}:${due}:group`)
-      const occurredAt = dueDateOccurredAt(due)
+      const occurredAt = dateOnlyInstant(due)
 
       // Already posted — advance the cursor past it, but do not count or
       // announce it. Re-reaching a posted date is normal (the cursor write
       // below is allowed to fail, and another device may have posted it and
       // synced first); what must never follow is a second set of legs.
       if (await postedGroupExists(groupId)) {
-        lastPosted = due
+        landed.push({ due, groupId, isNew: false })
         continue
       }
 
@@ -311,30 +346,57 @@ export async function runCatchUp(): Promise<CatchUpResult> {
       // local-first like every other write (mirror + outbox, ROADMAP 6.3);
       // deterministic ids collapse in the mirror AND in the eventual push
       try {
+        checkLedgerSession(session)
+        const earlier = await refusedDrafts(groupId)
         await insertPostedRows(rows)
+        // This fresh copy replaces the one refused last time.
+        await forgetRejected(earlier)
       } catch (err) {
         blocked = `"${label}" couldn't be posted — ${errorMessage(err, 'post the scheduled entry')}`
         break
       }
-      lastPosted = due
-      result.postedCount += 1
-      result.postedGroupIds.push(groupId)
-      result.descriptions.push(`${label} · ${due}`)
+      landed.push({ due, groupId, isNew: true })
     }
 
     if (blocked !== null) result.warnings.push(blocked)
     // nothing landed → leave the cursor exactly where it was
-    if (lastPosted === null) continue
+    if (landed.length === 0) continue
 
+    // Drain first. The server independently checks every due group under
+    // the owner lock, including after a lost acknowledgement or tab race.
+    await syncNow()
+    checkLedgerSession(session)
+    let lastPosted: string | null = null
+    let unbroken = true
+    for (const { due, groupId, isNew } of landed) {
+      const state = await postingState(groupId)
+      // The date only moves over months the server has saved, in order.
+      if (state !== 'saved') unbroken = false
+      if (unbroken) lastPosted = due
+      if (state === 'refused') {
+        result.warnings.push(
+          `"${label}" for ${due} was not accepted, so nothing was recorded. Tin will try again next time it opens.`,
+        )
+      } else if (isNew) {
+        result.postedCount += 1
+        result.postedGroupIds.push(groupId)
+        result.descriptions.push(`${label} · ${due}`)
+      }
+    }
+    if (lastPosted === null) continue
     const { error } = await supabase
       .from('recurring_templates')
       .update({ next_run_on: nextRunAfter(lastPosted, template.day_of_month) })
       .eq('id', template.id)
+      .eq('next_run_on', template.next_run_on)
     // a failed cursor write is harmless: the postings are already local-first
     // and their ids are deterministic, so the next open re-posts into a no-op.
     // Blocking the remaining templates over it would not be.
-    if (error)
-      result.warnings.push(`"${label}" posted, but its next date didn't save — ${error.message}`)
+    // PT409 means another device moved the date first, which is fine.
+    if (error && error.code !== 'PT409')
+      result.warnings.push(
+        `"${label}" posted, but its next date didn't save — ${errorMessage(error, 'save the next date')}`,
+      )
   }
 
   return result

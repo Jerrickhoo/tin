@@ -1,0 +1,122 @@
+# Tin · Milestones 1 and 2 handoff
+
+19 December 2026 · Committed to `revamp`, not released · [Original prompt](milestones-1-2-prompt.md)
+
+**Both milestones pass their local checks. Neither is ready to release.** Hosted Supabase, an installed app on a phone and a real upgrade from the currently deployed build have not been tested. No shared database was touched, and nothing was deployed.
+
+## Where to start
+
+- Open `C:\Codes\Finance App`, branch `revamp`. The work is in the commit that added this file. Its diff against `9e4ad9a` mixes three things: work from before the audit, the first repair and this session. Keep all of it, including migrations 015–017.
+- The original evidence is in `C:\Users\user\Documents\Tin-Audit-20261219\`. Its `lab\` folder is the pre-repair snapshot. Keep it read-only.
+- Use fake accounts and disposable databases only. Leave real records, credentials and linked projects alone.
+
+## Status by finding
+
+**Tested** means a check ran and passed. **Read only** means the code was inspected and nothing exercised it.
+
+### Milestone 1
+
+| Finding                      | Status         | Tested                                                                                                                                                                                                                                                                                                                                                                                                                                     | Not tested, or still limited                                                                                                                                                                                                                                  |
+| ---------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F01, F19 · Account isolation | Passes locally | A version 4 store with two offline ₱100 purchases survives session expiry, a switch to B, a restart and a return to A. Each ID is sent once, in order. MFA exit, two tabs, and an owner change in one tab while another stays open. Wallet target, week start, entry defaults and backup date follow the account. Theme settings stay with the device. A store with no owner stays closed, is never sent, and Settings now says it exists. | A failed or blocked browser database upgrade has only a mocked boot test. Reminders and opening prompts use the same per-account keys, but were only read. The notice about unowned records has no export, because any signed-in person could then read them. |
+| F02 · Reset                  | Passes locally | Two browser profiles and a second tab. Reset before a push, during a push, between pull pages, with the reply lost, with the connection lost, with the browser killed, and after booting offline. Stale writes are refused with `PT409`, drafts move to recovery, and a retry does not reset twice.                                                                                                                                        | A stale week-start preference is still accepted after a reset. It is not money.                                                                                                                                                                               |
+| F28 · Release checks         | Guards pass    | 9 guard tests. Migrations 001–014 then 015–017 on PostgreSQL 18, with an upgraded account, private helpers and the generation table.                                                                                                                                                                                                                                                                                                       | `prepare-p8-release.mjs` includes 015–017, the seven capabilities and the generation table. This was read only, because running it needs the live project.                                                                                                    |
+
+### Milestone 2
+
+| Finding                                           | Status         | Tested                                                                                                                                                                                                                                                                                                                                                              | Not tested, or still limited                                                                                                                                                                                                                       |
+| ------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F20 · Rejected operations                         | Passes locally | Goal, reserve, purchase and return roll back together while an unrelated expense is sent once, including after a lost reply and restart. Income, debts, repayments, voids, restores, goals, budgets, bills and month changes can be rebuilt from History. Rebuilding twice, or after a crash, records once.                                                         | Corrections, balance checks and backup restores open their own screen instead. An amount cannot be edited inside a draft. The rollback is one database transaction, so a crash inside it was read only. The message still shows the database code. |
+| F15–F17 · Backup and restore                      | Passes locally | Canceled downloads on Home and Settings are called requests. Versions 1–5, a debt-only file, a goal-only merge, newer voids, changed amounts and remapped IDs with later activity kept.                                                                                                                                                                             | The server refuses a restore above 10,000 rows. Tin does not warn first.                                                                                                                                                                           |
+| F03, F04, F10, F21 · Dates, amounts, failed reads | Passes locally | ₱45 at 09:00 on Home, History, Insights and Calendar. Noon and midnight without a reload. ₱30,000 split once and ₱10,000 held for next month. Failed first loads and refreshes on nine screens, with every figure returning. Malformed amounts by keyboard and keypad.                                                                                              | Budget opens an envelope before showing its money. Reconciliation at 09:00 was not driven in the browser.                                                                                                                                          |
+| F05, F06, F22 · Corrections                       | Passes locally | ₱2,000 corrected to ₱200 in both directions. A ₱300 refund cannot return after the purchase becomes ₱200. ₱600 to ₱500 previews ₱400 to ₱500 Online.                                                                                                                                                                                                                | Correcting a loan still means voiding it and adding a new one.                                                                                                                                                                                     |
+| F07–F09, F18 · Spending and returns               | Passes locally | Home, Insights, Budget and Goals show the same ₱250 gap. Two ₱300 bills never claim the same peso. Untagged money stays visible. ₱650 and ₱800 warnings, three fast taps post once, and the warning uses money spent on another device a moment earlier. Full, partial, voided, other-envelope and closed-goal returns. A reimbursement does not count as a return. | None known locally.                                                                                                                                                                                                                                |
+| F11–F14 · Statements                              | Passes locally | Same reference from two providers, repeated fares, overlapping files, interrupted batches and both sides of a transfer. A ₱5,000 withdrawal and ₱300 refund change cash by ₱300 and earnings by zero. Rows whose sign and type disagree now ask "Was this money in or out?"                                                                                         | Comparing and correcting old imports is still done by hand.                                                                                                                                                                                        |
+| F26 · Recurring posting                           | Passes locally | Refused push, failed date update, lost reply, restart, two devices together, the 31st in short months, and a deliberate void. Each due date has one group, none skipped or brought back.                                                                                                                                                                            | Run against the local server, not hosted Supabase.                                                                                                                                                                                                 |
+
+F23, F24, F25, F27 and F29 were left alone. The F25 cancellation problem is still open.
+
+## Bugs found and fixed in this session
+
+1. A reset during a pull left the other device on "Sync stuck".
+2. A lost reset reply left the account without envelopes until a reload.
+3. Setup cut off between envelopes and categories never recovered.
+4. Two open tabs each sent the same queue. The server removed the duplicates, so no money doubled.
+5. The keypad could not delete a malformed amount.
+6. A repayment against a debt from a rejected restore was still sent.
+7. Two devices posting the same bill left false "rejected" drafts.
+8. A refused automatic posting was announced as posted, with raw server text.
+9. Most rejected drafts could only be read as JSON.
+10. A backup blocked by a conflict told people to create envelopes.
+
+## Files changed in this session
+
+- **Sync, reset, accounts:** `src/db/{sync,reset,seed,dexie,remote}.ts`, `src/lib/{account-reset,errors}.ts`
+- **Recurring:** `src/db/recurring.ts`
+- **Draft rebuild, new:** `src/db/draft.ts`, `src/lib/draft-summary.ts`, `src/features/entries/DraftReview.tsx`, used by `History.tsx`
+- **Statements, keypad, Settings:** `src/lib/{import-parse,keypad}.ts`, `src/features/import/ImportStatement.tsx`, `src/features/settings/Settings.tsx`
+- **New tests:** `src/db/{acceptance,recurring-server,reset,seed}.test.ts`, `src/features/import/ImportStatement.test.tsx`
+- **Extended tests:** `src/db/{sync-loop,owner-lifecycle,financial-remote,recurring-catchup}.test.ts`, `src/lib/{account-reset,keypad,import-parse,restore}.test.ts`, `History.test.tsx`, `Settings.test.tsx`
+- **Local lab, new:** `scripts/lab/`
+
+Two existing tests had their setup changed, not their expected money. `recurring-catchup` now empties its queue when it pretends to sync, and `financial-remote` answers the new duplicate lookup. One History test no longer opens a section that was removed. No migration or existing script changed.
+
+## Results
+
+| Check                                                | Result                                                                    |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- |
+| Source tests                                         | 1,010 passed in 86 files. 5 skipped, because they need the lab server     |
+| Same client on real PostgreSQL                       | 35 passed                                                                 |
+| Disposable SQL                                       | 214 assertions passed                                                     |
+| Release guards                                       | 9 passed                                                                  |
+| Types, lint, colour tokens, contrast, isolated build | Passed                                                                    |
+| Independent journal                                  | 20 checkpoints, 520 values, byte-identical to the original `expected.csv` |
+| Migration and reset race                             | 8 passed                                                                  |
+| Milestone 1 in the browser                           | 38 passed. 841 requests, none under the wrong account                     |
+| Milestone 2 in the browser                           | 73 passed                                                                 |
+
+The final run confirmed that the source did not change while it ran. In that run the new `bills` scenario stopped on a mistake in its own setup. It was corrected and rerun alone against the same app build, and its 5 checks passed. The other 68 passed in the full run.
+
+Three acceptance cases return early on the lab server because they fake a refusal or a local change: the preview-to-save change and the two rollback cases. They are proven locally only. The `drafts` browser scenario covers a real server refusal.
+
+## Run the checks again
+
+From the project root in PowerShell:
+
+```powershell
+$env:VITE_SUPABASE_URL = 'http://127.0.0.1:46582'
+$env:VITE_SUPABASE_ANON_KEY = 'offline-synthetic'
+npx.cmd --offline vitest run src/ --maxWorkers=4
+npm.cmd run check:guards
+npm.cmd run check:sql
+npm.cmd run check:tokens
+npm.cmd run check:contrast
+npx.cmd --offline tsc --noEmit -p tsconfig.app.json
+npm.cmd run lint
+
+node scripts/lab/migrations.mjs     # migrations and the reset race
+node scripts/lab/server-tests.mjs   # acceptance and recurring tests on PostgreSQL
+node scripts/lab/reset.mjs          # milestone 1 in the browser
+node scripts/lab/screens.mjs        # milestone 2 in the browser
+```
+
+- The lab starts its own PostgreSQL on 127.0.0.1, builds the app with fake settings, refuses any bundle that names a hosted project, and deletes its database when it ends.
+- It needs PostgreSQL 18, Microsoft Edge, `pg` and `playwright-core`. The last two are not project dependencies. The lab uses copies that npx saved, or the folder in `TIN_LAB_MODULES`. Set `TIN_LAB_POSTGRES` if PostgreSQL is not installed through scoop.
+- Run the browser files one at a time, with nothing else heavy running. Add scenario names to run only those, for example `node scripts/lab/screens.mjs bills`.
+- The `bills` scenario uses the last two days of the current month, so expect it to need new dates at month end.
+
+For the independent journal, make a new empty folder with a `lab` subfolder. Copy in `src`, `scripts`, `supabase`, `public`, `index.html`, the package file and the TypeScript and Vite configs, and make `node_modules` available. Copy the original `probes/audit.test.ts` into `lab/src`, run `npx.cmd --offline vitest run src/audit.test.ts` from `lab`, then compare `observed.csv` with the original `expected.csv`. Never run it inside the project or the evidence folder.
+
+## Before any release
+
+These block a release:
+
+1. **Hosted Supabase.** The lab uses the real database rules, but its sign-in and web API are hand-written stand-ins. Repeat the reset, refusal and recurring checks on a staging project.
+2. **The installed app on a real phone.** Only Microsoft Edge on Windows was used.
+3. **Upgrading from the deployed build.** The lab recreated its stored data, but did not run the old app against the new server.
+4. **Order.** Install migrations 015, 016 and 017, in that order, before enabling this client. `main` already contains the same 015, so check whether production has it before installing anything.
+5. **A release script for these migrations.** `scripts/release-p5.mjs` only handles 011–014. `scripts/prepare-p8-release.mjs` only works once 015–017 are installed, so it cannot make the backup needed beforehand. Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
+6. **Merge `main` first.** `main` has four commits that `revamp` does not. Most of their content is already here, but the Vite 8.3.7 security patch is not.
+7. **Authorization.** Staging, migrations and deployment each need a separate go-ahead.
+
+Stop on any money mismatch and keep the ledger, queue and evidence. Do not clear local storage to fix a failed test on a real device. Do not remove generation checks to accommodate old clients.

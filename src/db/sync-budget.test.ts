@@ -7,6 +7,7 @@ import type { LedgerAudit } from '../lib/financial'
 import { envelopeAvailability } from '../lib/budget'
 const { pullPage, pullState } = vi.hoisted(() => ({ pullPage: vi.fn(), pullState: vi.fn() }))
 vi.mock('./remote', () => ({
+  readLedgerGeneration: async () => 0,
   pullEntriesPage: pullPage,
   pullFinancialState: pullState,
   probeFinancialCapability: async () => true,

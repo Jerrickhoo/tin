@@ -6,15 +6,11 @@
 // so it lands in the Dexie mirror and the outbox exactly like a tapped-in
 // expense, works offline, and drains when there is a connection.
 
-import { applyLocalVoidGroup } from './dexie'
-import {
-  existingEntryIds,
-  fetchAllCategoriesForExport,
-  fetchAllEnvelopesForExport,
-  insertPostedRows,
-} from './entries'
-import { planRestore, type ParsedBundle, type RestorePlan } from '../lib/restore'
-import { financialCapability } from './dexie'
+import { localDb, applyLocalVoidGroup, financialCapability } from './dexie'
+import { insertPostedRows } from './entries'
+import { planRestore, isBlocked, type ParsedBundle, type RestorePlan } from '../lib/restore'
+import { sameRows } from '../lib/financial-operation'
+import { canonicalJson } from '../lib/financial'
 import { commitFinancial } from './financial'
 
 /** Same ceiling the statement importer uses — one outbox row stays a sane size. */
@@ -28,20 +24,51 @@ const RESTORE_CHUNK_ROWS = 200
  * longer offered in the picker — refusing to match those would block exactly
  * the old history a restore exists to bring back.
  */
-export async function planRestoreFromBundle(bundle: ParsedBundle): Promise<RestorePlan> {
-  const [envelopes, categories, present] = await Promise.all([
-    fetchAllEnvelopesForExport(),
-    fetchAllCategoriesForExport(),
-    existingEntryIds(bundle.entries.map((e) => e.id)),
-  ])
-  return planRestore(bundle, {
-    envelopes: envelopes.map((e) => ({ id: e.id as string, name: e.name as string })),
-    categories: categories.map((c) => ({
-      id: c.id as string,
-      envelope_id: c.envelope_id as string,
-      name: c.name as string,
-    })),
-    existingEntryIds: present,
+export async function planRestoreFromBundle(
+  bundle: ParsedBundle,
+  choices: Record<string, string> = {},
+): Promise<RestorePlan> {
+  const db = await localDb()
+  return db.transaction('r', db.tables, async () => {
+    const entries = await db.entries.toArray()
+    const plan = planRestore(
+      bundle,
+      {
+        envelopes: await db.envelopes.toArray(),
+        categories: await db.categories.toArray(),
+        existingEntryIds: new Set(entries.map((e) => e.id)),
+      },
+      choices,
+    )
+    const conflicts: string[] = []
+    const byId = new Map(entries.map((r) => [r.id, r]))
+    const voids = new Map(plan.voids.map((v) => [v.groupId, v]))
+    for (const row of plan.rows) {
+      const old = byId.get(row.id),
+        status = voids.get(row.group_id)
+      if (
+        old &&
+        !sameRows(
+          [old],
+          [{ ...row, voided_at: status?.voidedAt ?? null, void_reason: status?.reason ?? null }],
+        )
+      ) {
+        conflicts.push('Entry ' + row.id)
+        plan.alreadyPresent--
+      }
+    }
+    for (const [items, table] of [
+      [plan.obligations ?? [], db.obligations],
+      [plan.audit ?? [], db.audit],
+    ] as const) {
+      for (const item of items) {
+        const old = await table.get(item.id)
+        if (!old) plan.newCount++
+        else if (canonicalJson(old) === canonicalJson(item)) plan.alreadyPresent++
+        else conflicts.push(table.name + ' ' + item.id)
+      }
+    }
+    return { ...plan, conflicts }
   })
 }
 
@@ -65,8 +92,7 @@ export interface RestoreResult {
  * whose legs do not sum to what was received until the next chunk pushes.
  */
 export async function applyRestore(plan: RestorePlan): Promise<RestoreResult> {
-  if (plan.missingCategories.length || plan.missingEnvelopes.length)
-    throw new RangeError('Resolve missing restore references first')
+  if (isBlocked(plan)) throw new RangeError('Resolve missing restore references first')
   if (
     plan.rows.some((row) => row.financial) ||
     plan.obligations?.length ||

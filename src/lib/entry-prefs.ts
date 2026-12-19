@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 // What the add sheet remembers between openings — and, just as deliberately,
 // what it does not.
 //
@@ -50,7 +51,7 @@ const asId = (value: unknown): string | null =>
  */
 export function readEntryPrefs(): EntryPrefs {
   try {
-    const raw = localStorage.getItem(ENTRY_PREFS_KEY)
+    const raw = localStorage.getItem(personalKey(ENTRY_PREFS_KEY))
     if (raw === null) return EMPTY
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null) return EMPTY
@@ -77,7 +78,10 @@ export function readEntryPrefs(): EntryPrefs {
  */
 export function rememberEntryPrefs(patch: Partial<EntryPrefs>): void {
   try {
-    localStorage.setItem(ENTRY_PREFS_KEY, JSON.stringify({ ...readEntryPrefs(), ...patch }))
+    localStorage.setItem(
+      personalKey(ENTRY_PREFS_KEY),
+      JSON.stringify({ ...readEntryPrefs(), ...patch }),
+    )
   } catch {
     /* private mode — the memory holds for this session and is forgotten */
   }

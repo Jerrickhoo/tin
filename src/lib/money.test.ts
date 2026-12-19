@@ -96,17 +96,17 @@ describe('centavosToAmountText', () => {
 
 describe('sanitizeAmountInput', () => {
   it('drops what cannot be in an amount and keeps the caret on its character', () => {
-    expect(sanitizeAmountInput('1a2', 3)).toEqual({ value: '12', caret: 2 })
+    expect(sanitizeAmountInput('1a2', 3)).toEqual({ value: '1a2', caret: 3 })
     expect(sanitizeAmountInput('₱1,250.00', 9)).toEqual({ value: '1250.00', caret: 7 })
   })
 
   it('keeps only the first decimal point', () => {
-    expect(sanitizeAmountInput('12..3', 5)).toEqual({ value: '12.3', caret: 4 })
+    expect(sanitizeAmountInput('12..3', 5)).toEqual({ value: '12..3', caret: 5 })
   })
 
   it('caps centavos and peso digits', () => {
-    expect(sanitizeAmountInput('1.2345', 6).value).toBe('1.23')
-    expect(sanitizeAmountInput('12345678901234', 14).value).toBe('123456789012')
+    expect(sanitizeAmountInput('1.2345', 6).value).toBe('1.2345')
+    expect(sanitizeAmountInput('12345678901234', 14).value).toBe('12345678901234')
   })
 
   it('collapses leading zeros and drags the caret back with them', () => {
@@ -126,7 +126,7 @@ describe('sanitizeAmountInput', () => {
     }
   })
 
-  it('never produces something the parser would reject', () => {
+  it('preserves malformed edits', () => {
     const chars = '0123456789.,abc₱ '.split('')
     let seed = 7
     const next = () => (seed = (seed * 48271) % 2147483647)
@@ -135,13 +135,35 @@ describe('sanitizeAmountInput', () => {
       for (let i = next() % 16; i > 0; i--) raw += chars[next() % chars.length]
       const value = sanitizeAmountInput(raw, next() % (raw.length + 1)).value
       // '' and a trailing '.' are the two documented mid-entry states
-      if (value === '' || value.endsWith('.')) continue
+      if (value === raw || value === '' || value.endsWith('.')) continue
       expect(parseAmountToCentavos(value), `${raw} -> ${value}`).not.toBeNull()
     }
   })
 })
 
 describe('parseAmountExpression', () => {
+  it('subtracts change in centavos and keeps each operator in the preview', () => {
+    expect(parseAmountExpression('500-120')).toBe(38_000)
+    expect(parseAmountExpression('1,000.10 − 90.09 + 0.01')).toBe(91_002)
+    expect(amountExpressionTerms('50-3.50+5')).toEqual([5000, -350, 500])
+    expect(parseAmountExpression('1-2')).toBe(-100)
+    expect(parseAmountExpression('2-2')).toBe(0)
+    for (const text of ['-1', '1-', '1--2', '1+-2', '1-+2', '1-0.001']) {
+      expect(parseAmountExpression(text)).toBeNull()
+    }
+  })
+
+  it('normalizes pasted change, keeping decimals and the caret for each term', () => {
+    const options = { allowExpression: true }
+    const raw = '₱0500.05 − ₱012.50'
+    expect(sanitizeAmountInput(raw, raw.length, options)).toEqual({
+      value: '500.05-12.50',
+      caret: 12,
+    })
+    expect(sanitizeAmountInput('20-05', 4, options)).toEqual({ value: '20-5', caret: 3 })
+    expect(parseAmountExpression(sanitizeAmountInput('-20', 3, options).value)).toBeNull()
+  })
+
   it('sums the terms', () => {
     expect(parseAmountExpression('120+45')).toBe(16_500)
     expect(parseAmountExpression('1+2+3')).toBe(600)
@@ -193,26 +215,26 @@ describe('amountExpressionTerms', () => {
   })
 })
 
-describe('sanitizeAmountInput with allowPlus', () => {
-  const plus = { allowPlus: true }
+describe('sanitizeAmountInput with allowExpression', () => {
+  const plus = { allowExpression: true }
 
-  it('drops + entirely unless it is asked for', () => {
+  it('keeps operators visible in both modes', () => {
     // Settings parses with parseAmountToCentavos, so a + would sit in the field
     // looking accepted over a value that reads as null.
-    expect(sanitizeAmountInput('120+45', 6).value).toBe('12045')
+    expect(sanitizeAmountInput('120+45', 6).value).toBe('120+45')
     expect(sanitizeAmountInput('120+45', 6, plus).value).toBe('120+45')
   })
 
-  it('drops a leading or doubled +, which no term could complete', () => {
-    expect(sanitizeAmountInput('+45', 3, plus).value).toBe('45')
-    expect(sanitizeAmountInput('12++45', 6, plus).value).toBe('12+45')
+  it('preserves invalid leading and doubled operators', () => {
+    expect(sanitizeAmountInput('+45', 3, plus).value).toBe('+45')
+    expect(sanitizeAmountInput('12++45', 6, plus).value).toBe('12++45')
   })
 
   it('gives each term its own decimal point and its own digit ceiling', () => {
     expect(sanitizeAmountInput('1.5+2.25', 8, plus).value).toBe('1.5+2.25')
-    expect(sanitizeAmountInput('1.5.5+2', 7, plus).value).toBe('1.55+2')
+    expect(sanitizeAmountInput('1.5.5+2', 7, plus).value).toBe('1.5.5+2')
     expect(sanitizeAmountInput('1234567890123+1234567890123', 27, plus).value).toBe(
-      '123456789012+123456789012',
+      '1234567890123+1234567890123',
     )
   })
 
@@ -220,8 +242,17 @@ describe('sanitizeAmountInput with allowPlus', () => {
     expect(sanitizeAmountInput('012+045', 7, plus)).toEqual({ value: '12+45', caret: 5 })
   })
 
-  it('carries the caret to where its character ended up', () => {
+  it('keeps the caret on a malformed term', () => {
     // the '5' the caret sits after survives the dropped '+' padding around it
-    expect(sanitizeAmountInput('12+a45', 4, plus)).toEqual({ value: '12+45', caret: 3 })
+    expect(sanitizeAmountInput('12+a45', 4, plus)).toEqual({ value: '12+a45', caret: 4 })
   })
 })
+
+it.each(['100*2', '45/3', '1,50', '125.009'])(
+  'keeps unsafe edit %s visible and unsavable',
+  (raw) => {
+    const { value } = sanitizeAmountInput(raw, raw.length, { allowExpression: true })
+    expect(value).toBe(raw)
+    expect(parseAmountExpression(value)).toBeNull()
+  },
+)

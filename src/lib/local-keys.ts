@@ -28,6 +28,9 @@ export const TEXTURE_KEY = 'tin.texture'
 /** Visual theme for this device (lib/theme.ts). */
 export const THEME_KEY = 'tin.theme'
 
+/** Keep only the display period across logouts, separately for each account on this device. */
+export const spendingPeriodKey = (userId: string) => `tin.spending-period.${userId}`
+
 /** Latest patch notes opened on this device; no account or ledger data. */
 export const PATCH_NOTES_READ_KEY = 'tin.patch-notes-read'
 
@@ -73,9 +76,19 @@ export const USER_SCOPED_LOCAL_KEYS = [
  * — and a second copy of this loop is how one of them ends up a key behind the
  * other after the next feature adds one.
  */
-export function clearUserScopedLocalKeys(): void {
+let activeOwner: string | undefined
+export function setLocalOwner(owner?: string) {
+  activeOwner = owner
+}
+export function personalKey(key: string, owner = activeOwner): string {
+  return owner ? key + '.' + owner : key
+}
+export function clearUserScopedLocalKeys(owner = activeOwner): void {
   try {
-    for (const key of USER_SCOPED_LOCAL_KEYS) localStorage.removeItem(key)
+    for (const key of USER_SCOPED_LOCAL_KEYS) {
+      localStorage.removeItem(personalKey(key, owner))
+      localStorage.removeItem(key)
+    }
   } catch {
     /* private mode — nothing was persisted, so nothing needs clearing */
   }

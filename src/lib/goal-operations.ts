@@ -1,3 +1,4 @@
+import { envelopeAvailability } from './budget'
 import { assignedMonths, baseEnvelopeAvailability, receiptMonth } from './budget'
 import { manilaMonthKey } from './dates'
 import { ActionError } from './errors'
@@ -284,6 +285,27 @@ export function validateGoalOperation(
   const now = new Date(op.recorded_at),
     rows = afterOperationRows(op, existing)
   let working = afterBudgetAudit(op, audit)
+  if (op.action === 'post')
+    for (const r of op.rows.filter((r) => r.financial?.reserve_return)) {
+      const original = existing.find(
+        (o) => o.group_id === r.financial?.origin_group_id && !o.voided_at,
+      )
+      const heads = goalHeads(working)
+      const purchase = heads.get(
+        'purchase:' + (original?.financial?.chain_id ?? original?.group_id),
+      )
+      if (
+        original?.envelope_id !== r.envelope_id ||
+        purchase?.type !== 'purchase' ||
+        ![...heads.values()].some(
+          (e) => e.type === 'goal' && e.goal_id === purchase.goal_id && e.state === 'active',
+        ) ||
+        envelopeAvailability(rows, working, r.envelope_id, now).shortfall
+      )
+        throw new RangeError(
+          'This return cannot fund a replacement. Keep the money free or check the goal.',
+        )
+    }
   const events = op.goal_events ?? []
   if (events.length > 100) throw new RangeError('Too many goal actions')
   for (const raw of events) {

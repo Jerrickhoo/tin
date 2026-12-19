@@ -72,6 +72,7 @@ it('rolls back definitive server rejections and keeps the entire draft as a visi
   const op = operation()
   await applyLocalFinancialOperation(op)
   rpc.mockResolvedValueOnce({ error: { code: '23514', message: 'private SQL details' } })
+  select.mockReturnValueOnce({ in: async () => ({ data: [], error: null }) })
   await expect(pushFinancialOperation(op)).rejects.toMatchObject({
     actionFailure: 'financial_conflict',
   })
@@ -82,6 +83,30 @@ it('rolls back definitive server rejections and keeps the entire draft as a visi
     actionFailure: 'financial_conflict',
   })
   expect(rpc).toHaveBeenCalledTimes(1)
+})
+it('keeps no draft when another device already saved the same posting', async () => {
+  const op = operation()
+  await applyLocalFinancialOperation(op)
+  rpc.mockResolvedValueOnce({ error: { code: '23514', message: 'Entry identity conflict' } })
+  select.mockReturnValueOnce({ in: async () => ({ data: op.rows, error: null }) })
+  await expect(pushFinancialOperation(op)).rejects.toMatchObject({
+    actionFailure: 'financial_conflict',
+  })
+  const db = await localDb()
+  expect(await db.outbox.count()).toBe(0)
+  expect(await db.financialJournal.get(op.id)).toBeUndefined()
+})
+it('keeps the draft when the saved posting has a different amount', async () => {
+  const op = operation()
+  await applyLocalFinancialOperation(op)
+  rpc.mockResolvedValueOnce({ error: { code: '23514', message: 'Entry identity conflict' } })
+  select.mockReturnValueOnce({
+    in: async () => ({ data: [{ ...op.rows[0], amount_centavos: 14000 }], error: null }),
+  })
+  await expect(pushFinancialOperation(op)).rejects.toMatchObject({
+    actionFailure: 'financial_conflict',
+  })
+  expect((await (await localDb()).financialJournal.get(op.id))?.status).toBe('conflict')
 })
 it('blocks new financial writes on an older server and retains pending commands on missing RPCs', async () => {
   const op = operation()

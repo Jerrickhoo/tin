@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 // Monthly-export nudge (ROADMAP 7.6). The roadmap's throwaway idea — a recurring
 // template pointed at yourself — would post fake money rows into the ledger just
 // to remind you; that corrupts the very data you're backing up. Instead we keep a
@@ -35,7 +36,7 @@ export function exportReminderStatus(
       due: true,
       neverExported: true,
       daysSince: null,
-      message: "You haven't backed up yet — the free tier keeps no backup for you. Export now?",
+      message: 'No JSON download recorded here. Request a backup?',
     }
   }
 
@@ -46,7 +47,7 @@ export function exportReminderStatus(
       due: true,
       neverExported: true,
       daysSince: null,
-      message: "You haven't backed up yet — the free tier keeps no backup for you. Export now?",
+      message: 'No JSON download recorded here. Request a backup?',
     }
   }
 
@@ -57,15 +58,15 @@ export function exportReminderStatus(
     neverExported: false,
     daysSince,
     message: due
-      ? `It's been ${daysSince} days since your last backup. Export now?`
-      : `Last backup ${daysSince === 0 ? 'today' : `${daysSince} day${daysSince === 1 ? '' : 's'} ago`}.`,
+      ? `It's been ${daysSince} days since your last JSON download request. Export now?`
+      : `JSON download requested ${daysSince === 0 ? 'today' : `${daysSince} day${daysSince === 1 ? '' : 's'} ago`}.`,
   }
 }
 
 /** localStorage read — safe to call anywhere; returns null when unavailable. */
 export function getLastExport(): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEY)
+    return localStorage.getItem(personalKey(STORAGE_KEY))
   } catch {
     return null
   }
@@ -74,7 +75,7 @@ export function getLastExport(): string | null {
 /** Record a successful export. Silently no-ops if storage is unavailable. */
 export function recordExport(now: Date = new Date()): void {
   try {
-    localStorage.setItem(STORAGE_KEY, now.toISOString())
+    localStorage.setItem(personalKey(STORAGE_KEY), now.toISOString())
   } catch {
     /* private-mode / disabled storage — the nudge just keeps showing, no harm */
   }

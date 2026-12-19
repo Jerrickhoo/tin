@@ -40,6 +40,7 @@ const CATEGORIES = [
 // close over an ordinary const declared below it.
 const {
   addExpense,
+  addIncome,
   addTransfer,
   addAccountTransfer,
   ensureCategory,
@@ -47,6 +48,7 @@ const {
   fetchRecent,
 } = vi.hoisted(() => ({
   addExpense: vi.fn(),
+  addIncome: vi.fn(async () => 'group-2'),
   addTransfer: vi.fn(),
   addAccountTransfer: vi.fn<(params: unknown) => Promise<string>>(async () => 'account-group'),
   ensureCategory: vi.fn(),
@@ -54,9 +56,24 @@ const {
   fetchRecent: vi.fn(),
 }))
 
+const { budgetRead } = vi.hoisted(() => ({
+  budgetRead: vi.fn(async () => ({
+    rows: [] as {
+      amount_centavos: number
+      occurred_at: string
+      envelope_id: string
+      money_type: string
+    }[],
+    audit: [],
+  })),
+}))
+vi.mock('../../db/budget', () => ({ readBudgetSnapshot: budgetRead }))
+beforeEach(() => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+})
 vi.mock('../../db/entries', () => ({
   addExpense,
-  addIncome: vi.fn(async () => 'group-2'),
+  addIncome,
   addTransfer,
   fetchCategories,
   fetchEntriesBetween: fetchRecent,
@@ -125,6 +142,7 @@ beforeEach(() => {
   fetchCategories.mockResolvedValue(CATEGORIES)
   fetchRecent.mockReset()
   fetchRecent.mockResolvedValue([])
+  addIncome.mockClear()
   addExpense.mockReset()
   addExpense.mockResolvedValue('group-1')
   addTransfer.mockReset()
@@ -385,9 +403,9 @@ describe('AddSheet amount editing', () => {
     const input = await openSheet()
     fireEvent.change(input, { target: { value: '12' } })
 
-    // 'a' is refused: value stays '12', and no caret may be left pending
+    // Invalid characters remain visible until corrected.
     fireEvent.change(input, { target: { value: '12a', selectionStart: 3 } })
-    expect(input.value).toBe('12')
+    expect(input.value).toBe('12a')
 
     // '.' is accepted at the end and must stay at the end
     fireEvent.change(input, { target: { value: '12.', selectionStart: 3 } })
@@ -399,13 +417,13 @@ describe('AddSheet amount editing', () => {
     expect(input.value).toBe('12.99')
   })
 
-  it('refuses a third centavo without disturbing what is already there', async () => {
+  it('shows a third centavo for correction', async () => {
     const input = await openSheet()
     fireEvent.change(input, { target: { value: '1.23' } })
 
     typeAt(input, '4', 4)
 
-    expect(input.value).toBe('1.23')
+    expect(input.value).toBe('1.234')
   })
 
   it('starts a prefilled amount without a trailing .00 to get stuck behind', async () => {
@@ -535,7 +553,7 @@ describe('AddSheet keypad (touch)', () => {
     expect(input.getAttribute('inputmode')).toBe('none')
   })
 
-  it('folds the expense keypad on Done or payment choice and keeps the amount editable', async () => {
+  it('folds the expense keypad on Hide keypad or payment choice and keeps the amount editable', async () => {
     const input = await openSheet()
     const keypad = screen.getByRole('group', { name: 'Amount keypad' })
     expect(
@@ -544,7 +562,7 @@ describe('AddSheet keypad (touch)', () => {
     ).toBeTruthy()
     tapKey('2')
     tapKey('5')
-    tapKey('Done')
+    tapKey('Hide keypad')
     expect(screen.queryByRole('group', { name: 'Amount keypad' })).toBeNull()
     tapKey('Edit amount')
     expect(screen.getByRole('group', { name: 'Amount keypad' })).toBeTruthy()
@@ -556,6 +574,46 @@ describe('AddSheet keypad (touch)', () => {
     expect(details.open).toBe(false)
     fireEvent.click(details.querySelector('summary')!)
     expect(details.open).toBe(true)
+  })
+
+  it('subtracts change on the keypad and saves only the expense total', async () => {
+    const input = await openSheet()
+    for (const key of ['5', '0', '0', 'Subtract amount', '1', '2', '0']) tapKey(key)
+    expect(input.value).toBe('500-120')
+    expect(screen.getByText('=').parentElement?.textContent).toContain('500 − 120=₱380.00')
+    tapKey('Cash')
+    tapKey('Food')
+    await waitFor(() =>
+      expect(addExpense).toHaveBeenCalledWith(expect.objectContaining({ amountCentavos: 38_000 })),
+    )
+  })
+
+  it('subtracts in keyboard mode before splitting income', async () => {
+    const input = await openSheet()
+    tapKey('income')
+    tapKey('Use keyboard')
+    fireEvent.change(input, { target: { value: '500' } })
+    input.setSelectionRange(3, 3)
+    tapKey('Subtract amount')
+    expect(input.value).toBe('500-')
+    typeAt(input, '120', 4)
+    tapKey('Online')
+    tapKey('Add ₱380.00 income')
+    await waitFor(() =>
+      expect(addIncome).toHaveBeenCalledWith(expect.objectContaining({ totalCentavos: 38_000 })),
+    )
+  })
+
+  it('blocks incomplete subtraction and nonpositive totals', async () => {
+    const input = await openSheet()
+    tapKey('Cash')
+    for (const value of ['500-', '500-500', '500-600', '-30']) {
+      fireEvent.change(input, { target: { value } })
+      expect((screen.getByRole('button', { name: 'Food' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      )
+    }
+    expect(addExpense).not.toHaveBeenCalled()
   })
 
   it('types at the caret, not at the end', async () => {
@@ -619,7 +677,7 @@ describe('AddSheet keypad (touch)', () => {
 
     fireEvent.change(input, { target: { value: '120' } })
     input.setSelectionRange(3, 3)
-    tapKey('Add another amount to this one')
+    tapKey('Add amount')
 
     // Asserted BEFORE any further typing. Firing a change to "120+45" here
     // instead would sanitise to the same string whether or not the button did
@@ -832,4 +890,31 @@ describe('AddSheet transfers', () => {
     const swap = screen.getByRole('button', { name: 'Swap From and To' }) as HTMLButtonElement
     expect(swap.disabled).toBe(true)
   })
+})
+
+it('warns about the account and envelope independently, permits cancel and saves once on confirmation', async () => {
+  const balance = (amount_centavos: number, envelope_id: string) => ({
+    amount_centavos,
+    group_id: envelope_id,
+    kind: 'income',
+    envelope_id,
+    money_type: 'reallife',
+    occurred_at: '2025-01-01T00:00:00Z',
+  })
+  const snapshot = {
+    rows: [balance(520000, 'env-needs'), balance(15000, 'env-savings')],
+    audit: [],
+  }
+  budgetRead.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(snapshot)
+  const confirm = vi.mocked(window.confirm).mockReturnValueOnce(false).mockReturnValueOnce(true)
+  const input = await openSheet()
+  fireEvent.change(input, { target: { value: '6000' } })
+  tapKey('Cash')
+  tapKey('Food')
+  await waitFor(() =>
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/650\.00[\s\S]*800\.00/)),
+  )
+  expect(addExpense).not.toHaveBeenCalled()
+  tapKey('Food')
+  await waitFor(() => expect(addExpense).toHaveBeenCalledOnce())
 })

@@ -7,7 +7,9 @@ import { ledgerRow as row } from '../../lib/test-support/financial-fixtures'
 import { AddSheetContext } from '../../app-context'
 import type { FinancialMetadata } from '../../lib/financial'
 
-const { page, all, envs, cats, voidGroup, financial } = vi.hoisted(() => ({
+const { page, all, envs, cats, voidGroup, financial, prepare, record } = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  record: vi.fn(),
   page: vi.fn(),
   all: vi.fn(),
   envs: vi.fn(),
@@ -17,6 +19,11 @@ const { page, all, envs, cats, voidGroup, financial } = vi.hoisted(() => ({
 }))
 vi.mock('../../db/financial', () => ({
   financialRecords: financial,
+}))
+vi.mock('../../db/draft', async (original) => ({
+  ...(await original<typeof import('../../db/draft')>()),
+  prepareDraft: prepare,
+  recordDraft: record,
 }))
 vi.mock('../../db/entries', () => ({
   fetchEntryPage: page,
@@ -280,8 +287,7 @@ it('keeps a rejected schedule-only draft reviewable after rollback', async () =>
   })
   open()
   const alert = await screen.findByRole('alert')
-  fireEvent.click(within(alert).getByText('Saved scheduling draft'))
-  expect(within(alert).getByText(/Saved subscription/)).toBeTruthy()
+  expect(within(alert).getByText(/^Saved subscription/)).toBeTruthy()
   expect(
     within(alert)
       .getByRole('link', { name: /Review current Upcoming/ })
@@ -296,4 +302,44 @@ it('keeps debt and refund actions in More while search stays visible', async () 
   fireEvent.click(screen.getByRole('button', { name: /More \+/ }))
   expect(screen.getByRole('button', { name: 'Lend, borrow or add debt' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Record a refund' })).toBeTruthy()
+})
+
+it('reviews a rejected draft in plain words and records it once', async () => {
+  const id = crypto.randomUUID()
+  const draft = {
+    id,
+    status: 'conflict',
+    before: [],
+    operation: {
+      id,
+      action: 'post',
+      recorded_at: new Date().toISOString(),
+      rows: [row('lunch', { note: 'Lunch' })],
+    },
+  }
+  financial.mockResolvedValue({ obligations: [], audit: [], outstanding: {}, conflicts: [draft] })
+  const prepared = {
+    draftId: id,
+    operation: draft.operation,
+    ids: [],
+    replacesNewer: true,
+    alreadySaved: false,
+  }
+  prepare.mockResolvedValue(prepared)
+  let finish = () => {}
+  record.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)))
+  open()
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).getByText(/Expense · -₱50\.00 · Needs/)).toBeTruthy()
+  fireEvent.click(within(alert).getByRole('button', { name: 'Record again' }))
+  const sheet = await screen.findByRole('dialog')
+  expect(within(sheet).getByText(/replaces the newer/)).toBeTruthy()
+  const save = within(sheet).getByRole('button', { name: 'Record now' })
+  fireEvent.click(save)
+  fireEvent.click(save)
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(true))
+  expect(record).toHaveBeenCalledOnce()
+  expect(record).toHaveBeenCalledWith(prepared)
+  finish()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

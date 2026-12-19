@@ -310,17 +310,21 @@ export function projectGoals(
           if (e.type === 'reserve' || e.type === 'occurrence')
             (e.month > month ? future : funding).push(e.amount_centavos)
           if (e.type === 'release') releases.push(e.amount_centavos)
-          if (e.type === 'purchase')
-            purchases.push(
-              Math.max(
-                0,
-                -sumCentavos(
-                  chainRows(rows, e.purchase_chain_id, e.envelope_id, now).map(
-                    (r) => r.amount_centavos,
-                  ),
-                ),
-              ),
+          if (e.type === 'purchase') {
+            const originals = chainRows(rows, e.purchase_chain_id, e.envelope_id, now)
+            const gross = Math.max(0, -sumCentavos(originals.map((r) => r.amount_centavos)))
+            const returns = rows.filter(
+              (r) =>
+                !r.voided_at &&
+                Date.parse(r.occurred_at) <= now.getTime() &&
+                r.financial?.intent === 'merchant_refund' &&
+                originals.some((o) => o.group_id === r.financial?.origin_group_id),
             )
+            purchases.push(Math.max(0, gross - sumCentavos(returns.map((r) => r.amount_centavos))))
+            for (const refund of returns)
+              if (!refund.financial?.reserve_return || refund.envelope_id !== e.envelope_id)
+                releases.push(refund.amount_centavos)
+          }
         }
       }
       const funded = sumCentavos(funding),

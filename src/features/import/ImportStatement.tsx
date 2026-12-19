@@ -52,12 +52,14 @@ export function ImportStatement() {
 
   const [drafts, setDrafts] = useState<DraftEntry[] | null>(null)
   const [issues, setIssues] = useState<ParseIssue[]>([])
+  const [directions, setDirections] = useState<Record<number, 'debit' | 'credit'>>({})
   const [categories, setCategories] = useState<Category[]>([])
   const [envelopes, setEnvelopes] = useState<Envelope[]>([])
   const [busy, setBusy] = useState(false)
   // One answer for the whole statement — see draftToLedgerRows. A GCash export
   // is online money end to end, a passbook is cash end to end; per-row would be
   // the same question asked a hundred times with one true answer.
+  const [source, setSource] = useState('')
   const [moneyType, setMoneyType] = useState<MoneyType | null>(null)
 
   useEffect(() => {
@@ -94,20 +96,37 @@ export function ImportStatement() {
     // some rows carry) would otherwise leave later columns unmappable
     const columnCount = Math.max(table.header?.length ?? 0, ...table.rows.map((r) => r.length))
     setRoles(guessRoles(table.header, columnCount))
+    setDirections({})
     setStep('map')
   }
 
-  async function goToReview() {
+  async function goToReview(chosen: Record<number, 'debit' | 'credit'> = {}) {
     if (!table) return
-    const parsed = rowsToStatementRows(table.rows, { roles, dayFirst, assumeDirection })
-    if (parsed.rows.length === 0) {
+    const parsed = rowsToStatementRows(table.rows, {
+      roles,
+      dayFirst,
+      assumeDirection,
+      directions: chosen,
+    })
+    if (parsed.rows.length === 0 && !parsed.issues.some((issue) => issue.needsDirection)) {
       toast.show(parsed.issues[0]?.reason ?? 'No readable rows', 'error')
       return
     }
     setBusy(true)
     try {
-      const prepared = await prepareDrafts(parsed.rows)
-      setDrafts(prepared)
+      if (!source.trim()) throw new Error('Name the statement source so repeats can be identified.')
+      const prepared = await prepareDrafts(parsed.rows, { source })
+      // Choosing a direction rebuilds the list, so keep the answers given so far.
+      const answered = new Map((step === 'review' ? drafts : null)?.map((d) => [d.sourceKey, d]))
+      setDrafts(
+        prepared.map((d) => {
+          const before = answered.get(d.sourceKey)
+          if (!before || d.status.kind === 'already-imported') return d
+          const { include, categoryId, meaning, envelopeId, originId } = before
+          return { ...d, include, categoryId, meaning, envelopeId, originId }
+        }),
+      )
+      setDirections(chosen)
       setIssues(parsed.issues)
       setStep('review')
     } catch (err) {
@@ -168,6 +187,18 @@ export function ImportStatement() {
         />
       )}
 
+      {step === 'map' && (
+        <label>
+          Statement source
+          <input
+            className="block w-full rounded-xl border border-line p-2"
+            value={source}
+            placeholder="Provider and account nickname"
+            onChange={(e) => setSource(e.target.value)}
+          />
+          Use the same nickname for every file from this account. Leave out account numbers.
+        </label>
+      )}
       {step === 'map' && table && (
         <MapStep
           table={table}
@@ -179,7 +210,7 @@ export function ImportStatement() {
           setAssumeDirection={setAssumeDirection}
           busy={busy}
           onBack={() => setStep('paste')}
-          onNext={goToReview}
+          onNext={() => void goToReview()}
         />
       )}
 
@@ -188,6 +219,7 @@ export function ImportStatement() {
           drafts={drafts}
           counts={counts}
           issues={issues}
+          onDirection={(row, direction) => void goToReview({ ...directions, [row]: direction })}
           categories={categories}
           envById={envById}
           catById={catById}
@@ -198,7 +230,11 @@ export function ImportStatement() {
           onSetAll={(include) =>
             setDrafts((cur) =>
               cur
-                ? cur.map((d) => (d.status.kind === 'already-imported' ? d : { ...d, include }))
+                ? cur.map((d) =>
+                    d.status.kind === 'already-imported' || (include && d.status.kind !== 'new')
+                      ? d
+                      : { ...d, include },
+                  )
                 : cur,
             )
           }
@@ -356,7 +392,9 @@ function MapStep({
       </section>
 
       <section className="card p-4">
-        <h2 className="font-display text-[0.6875rem] leading-relaxed">Two things I won't guess</h2>
+        <h2 className="font-display text-[0.6875rem] leading-relaxed">
+          Confirm the date format and transaction type
+        </h2>
 
         <p className="mt-3 text-sm text-ink-soft">
           Is <span className="font-mono text-ink">03/04/2026</span> the 3rd of April or the 4th of
@@ -455,6 +493,7 @@ function ReviewStep({
   drafts,
   counts,
   issues,
+  onDirection,
   categories,
   envById,
   catById,
@@ -470,6 +509,7 @@ function ReviewStep({
   drafts: DraftEntry[]
   counts: ReturnType<typeof countDrafts>
   issues: ParseIssue[]
+  onDirection: (row: number, direction: 'debit' | 'credit') => void
   categories: Category[]
   envById: Map<string, Envelope>
   catById: Map<string, Category>
@@ -482,6 +522,8 @@ function ReviewStep({
   onBack: () => void
   onConfirm: () => void
 }) {
+  const unclear = issues.filter((issue) => issue.needsDirection)
+  const unread = issues.filter((issue) => !issue.needsDirection)
   return (
     <>
       <section className="card p-4">
@@ -490,7 +532,7 @@ function ReviewStep({
         </h2>
         <p className="mt-1 text-sm text-ink-soft">
           {counts.alreadyImported > 0 && (
-            <>{counts.alreadyImported} already imported (locked out). </>
+            <>{counts.alreadyImported} already imported and skipped. </>
           )}
           {counts.possibleDuplicates > 0 && (
             <>
@@ -551,18 +593,58 @@ function ReviewStep({
         </div>
       </section>
 
-      {issues.length > 0 && (
+      {unclear.length > 0 && (
+        <section className="card p-4">
+          <h2 className="font-display text-[0.6875rem] leading-relaxed">
+            Was this money in or out?
+          </h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            The sign and the type disagree on {unclear.length === 1 ? 'this row' : 'these rows'}.
+            Nothing is imported until you choose.
+          </p>
+          <ul className="mt-3 flex flex-col gap-4">
+            {unclear.map((issue) => (
+              <li key={issue.row} className="flex flex-col gap-2 text-sm">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 truncate">
+                    {issue.needsDirection!.description || `Row ${issue.row}`}
+                  </span>
+                  <span className="shrink-0 font-semibold tabular-nums">
+                    {formatPHP(issue.needsDirection!.amountCentavos)}
+                  </span>
+                </span>
+                <span className="flex gap-2">
+                  {(['debit', 'credit'] as const).map((direction) => (
+                    <button
+                      key={direction}
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Row ${issue.row}: money ${direction === 'debit' ? 'out' : 'in'}`}
+                      onClick={() => onDirection(issue.row, direction)}
+                      className="min-h-11 flex-1 rounded-xl border border-line px-3 py-2 disabled:opacity-50"
+                    >
+                      {direction === 'debit' ? 'Money out' : 'Money in'}
+                    </button>
+                  ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {unread.length > 0 && (
         <section className="card border-neg/40 p-4">
           <h2 className="font-display text-[0.6875rem] leading-relaxed text-neg">
-            {issues.length} row{issues.length === 1 ? '' : 's'} couldn't be read
+            {unread.length} row{unread.length === 1 ? '' : 's'} couldn't be read
           </h2>
           <ul className="mt-1 flex flex-col gap-0.5 text-sm text-ink-soft">
-            {issues.slice(0, 8).map((issue, i) => (
+            {unread.slice(0, 8).map((issue, i) => (
               <li key={i}>
                 Row {issue.row}: {issue.reason}
               </li>
             ))}
-            {issues.length > 8 && <li className="text-ink-mute">…and {issues.length - 8} more</li>}
+            {unread.length > 8 && <li className="text-ink-mute">…and {unread.length - 8} more</li>}
           </ul>
           <p className="mt-2 text-sm text-ink-mute">
             These rows were skipped. You can fix the pasted text and run the import again, or leave
@@ -623,6 +705,7 @@ function DraftCard({
   onPatch: (patch: Partial<DraftEntry>) => void
 }) {
   const locked = draft.status.kind === 'already-imported'
+  const ordinary = !draft.meaning || draft.meaning === 'ordinary'
   const isDebit = draft.row.direction === 'debit'
   const committable = isCommittable(draft)
   const envelope = draft.categoryId
@@ -657,7 +740,7 @@ function DraftCard({
           <p className="mt-0.5 text-sm text-ink-mute">
             {manilaDayKey(new Date(draft.row.postedAt))}
             {draft.row.sourceRef ? ` · ${draft.row.sourceRef}` : ''}
-            {!isDebit && ' · posts as a full split'}
+            {!isDebit && ordinary && ' · posts as a full split'}
           </p>
 
           {draft.status.kind === 'already-imported' && (
@@ -669,13 +752,76 @@ function DraftCard({
               mean to add it again.
             </p>
           )}
-          {isDebit && draft.categoryId === null && draft.include && !locked && (
+          {!locked && (
+            <div className="space-y-2">
+              <select
+                className="w-full p-2"
+                aria-label="Transaction type"
+                value={draft.meaning ?? 'ordinary'}
+                onChange={(e) =>
+                  onPatch({
+                    meaning: e.target.value as DraftEntry['meaning'],
+                    originId: undefined,
+                    include: e.target.value === 'skip' ? false : draft.include,
+                  })
+                }
+              >
+                <option value="ordinary">{isDebit ? 'Purchase' : 'Ordinary earnings'}</option>
+                <option value="transfer">
+                  {isDebit ? 'Transfer out to other account' : 'Transfer in from other account'}
+                </option>
+                {!isDebit && <option value="refund">Merchant refund</option>}
+                <option value="principal">{isDebit ? 'Money lent' : 'Money borrowed'}</option>
+                <option value="settlement">Repayment or reimbursement</option>
+                <option value="skip">Skip or review manually</option>
+              </select>
+              {!ordinary && draft.meaning !== 'skip' && (
+                <>
+                  <select
+                    className="w-full p-2"
+                    aria-label="Envelope"
+                    value={draft.envelopeId ?? ''}
+                    onChange={(e) => onPatch({ envelopeId: e.target.value })}
+                  >
+                    <option value="">Choose envelope</option>
+                    {[...envById.values()].map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.name}
+                      </option>
+                    ))}
+                  </select>
+                  {(draft.meaning === 'refund' || draft.meaning === 'settlement') && (
+                    <select
+                      className="w-full p-2"
+                      aria-label="Link original transaction"
+                      value={draft.originId ?? ''}
+                      onChange={(e) => onPatch({ originId: e.target.value })}
+                    >
+                      <option value="">Choose original record</option>
+                      {draft.links
+                        ?.filter((l) => l.kind === draft.meaning)
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.label}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  {draft.meaning === 'transfer' && (
+                    <p>Posts both Cash and Online legs. Skip the other statement’s matching row.</p>
+                  )}
+                  {draft.include && !committable && <p>Complete the details or skip this row.</p>}
+                </>
+              )}
+            </div>
+          )}
+          {ordinary && isDebit && draft.categoryId === null && draft.include && !locked && (
             <p className="mt-1 text-sm text-neg">
               This expense still needs a category before it can be imported.
             </p>
           )}
 
-          {isDebit && !locked && (
+          {ordinary && isDebit && !locked && (
             <div className="mt-2 flex items-center gap-2">
               <select
                 value={draft.categoryId ?? ''}

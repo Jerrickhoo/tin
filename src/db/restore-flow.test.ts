@@ -161,8 +161,9 @@ describe('restore', () => {
       .where('group_id')
       .equals(groupId)
       .modify({ voided_at: '2026-07-01T00:00:00.000Z' })
-    await restore(text)
-
+    const conflict = await planRestoreFromBundle(parseBundle(text))
+    expect(isBlocked(conflict)).toBe(true)
+    await expect(applyRestore(conflict)).rejects.toThrow()
     const [after] = await db.entries.toArray()
     expect(after.voided_at).toBe('2026-07-01T00:00:00.000Z')
   })

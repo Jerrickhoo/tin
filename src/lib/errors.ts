@@ -25,6 +25,8 @@ const ACTION_FAILURES = {
   budget_closed:
     'This expected allowance is already received or canceled. Open its actual receipt in History.',
   reset_schema: 'The database needs an update before resetting. Nothing was deleted.',
+  reset_unknown:
+    'Tin could not confirm whether the reset finished. Reconnect and check your balance before trying again.',
   reset_local:
     "Your account was cleared on the server, but this device's copy could not clear. Log out and back in to finish it.",
   reset_seed:

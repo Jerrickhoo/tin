@@ -32,6 +32,7 @@ import {
 } from '../../lib/financial'
 import { financialRecords, cancelObligation } from '../../db/financial'
 import type { FinancialJournal } from '../../db/dexie'
+import { DraftReview } from './DraftReview'
 import { FinancialSheet, type FinancialSheetRequest } from './FinancialSheet'
 
 const manilaTime = new Intl.DateTimeFormat('en-PH', {
@@ -132,6 +133,8 @@ export function History() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [readAt, setReadAt] = useState(() => new Date())
+  const asOf = Math.max(reportingNow.getTime(), readAt.getTime())
   const [rows, setRows] = useState<EntryRow[] | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [pageRows, setPageRows] = useState(HISTORY_PAGE_ROWS)
@@ -220,6 +223,7 @@ export function History() {
           financialRecords(),
         ])
         if (!active) return
+        setReadAt(new Date())
         setRows(page.rows)
         setSourceSearching(searching)
         setHasMore(page.hasMore)
@@ -266,12 +270,16 @@ export function History() {
   // A prior version can find a chain as audit context. Only versions that
   // match the query belong in its counts, money totals and daily net.
   const matched = useMemo(() => matchedChains.flatMap((chain) => chain.matching), [matchedChains])
-  const matchedIds = useMemo(() => new Set(matched.map((group) => group.groupId)), [matched])
+  const effective = useMemo(
+    () => matched.filter((g) => Date.parse(g.occurredAt) <= asOf),
+    [matched, asOf],
+  )
+  const matchedIds = useMemo(() => new Set(effective.map((group) => group.groupId)), [effective])
   const previousByHead = useMemo(
     () => new Map(matchedChains.map((chain) => [chain.head.groupId, chain.previous])),
     [matchedChains],
   )
-  const totals = useMemo(() => totalsFor(matched), [matched])
+  const totals = useMemo(() => totalsFor(effective), [effective])
   // Over the MATCHED groups, not the whole ledger. These render inside the same
   // sentence as the entry count and the spend total, both of which describe the
   // filter — so reading the money types off `rows` made one line state three
@@ -279,8 +287,8 @@ export function History() {
   // Food and it said "3 entries · Online ₱42,000", where the ₱42,000 was every
   // online peso on the ledger.
   const moneyTotals = useMemo(
-    () => summarizeMoneyTypeTotals(matched.flatMap((group) => group.legs)),
-    [matched],
+    () => summarizeMoneyTypeTotals(effective.flatMap((group) => group.legs)),
+    [effective],
   )
 
   const days = useMemo(() => {
@@ -375,7 +383,33 @@ export function History() {
 
   async function onVoid(group: LedgerGroup, reason: string) {
     try {
+      const principal = ['lend_principal', 'borrow_principal'].includes(intentOf(group.legs[0]))
+      if (principal) {
+        const payments =
+          rows?.filter((r) => !r.voided_at && r.financial?.origin_group_id === group.groupId) ?? []
+        if (payments.length) {
+          toast.show(
+            'Void linked repayments first · ' +
+              payments.map((r) => formatPHP(r.amount_centavos)).join(', '),
+            'error',
+          )
+          return
+        }
+        if (
+          !window.confirm(
+            'Reverse the principal of ' +
+              formatPHP(Math.abs(group.legs[0].amount_centavos)) +
+              ' and close this debt together? Enter any corrected loan separately.',
+          )
+        )
+          return
+      }
       await voidGroup(group.groupId, reason)
+      if (principal) {
+        bump()
+        toast.show('Principal reversed and debt closed')
+        return
+      }
       bump()
       toast.show('Voided — the ledger remembers, balances forget', 'ok', {
         label: 'Undo',
@@ -391,7 +425,9 @@ export function History() {
     try {
       const all = await fetchAllEntriesNewestFirst()
       if (
-        all.some((row) => row.financial?.origin_group_id === predecessor[0]?.group_id) ||
+        all.some(
+          (row) => !row.voided_at && row.financial?.origin_group_id === predecessor[0]?.group_id,
+        ) ||
         obligations.some(
           (item) => item.origin_group_id === predecessor[0]?.group_id && !item.voided_at,
         )
@@ -602,88 +638,28 @@ export function History() {
         </p>
       )}
       {conflicts.map((item) => (
-        <section key={item.id} role="alert" className="card border-neg p-3 text-sm">
-          <p>
-            Financial draft needs review. Its tentative local changes were rolled back and the
-            ledger is refreshed from the server. The complete draft is kept here. Resolve or discard
-            its queue item in Settings before retrying.
-          </p>
-          {item.operation.rows.map((row) => (
-            <p key={row.id}>
-              {INTENT_LABELS[intentOf(row)]} · {formatPHP(row.amount_centavos)} ·{' '}
-              {row.money_type ? getMoneyTypeLabel(row.money_type) : 'Not tagged'} ·{' '}
-              {manilaDate.format(new Date(row.occurred_at))}
-              {row.note ? ` · ${row.note}` : ''}
-            </p>
-          ))}
-          {item.operation.budget_event && (
-            <div className="mt-2 space-y-1">
-              <p>
-                Saved budget draft: {item.operation.budget_event.type} ·{' '}
-                {monthLabel(item.operation.budget_event.month)}
-              </p>
-              <p>
-                {item.operation.budget_event.type === 'schedule'
-                  ? `Weekdays: ${item.operation.budget_event.weekdays?.join(', ') ?? 'calendar days'} · remaining override: ${item.operation.budget_event.remaining_days ?? 'none'} · excluded: ${item.operation.budget_event.excluded.join(', ') || 'none'} · extra: ${item.operation.budget_event.extra.join(', ') || 'none'}`
-                  : item.operation.budget_event.type === 'expected'
-                    ? `${item.operation.budget_event.note || 'Allowance'} · ${formatPHP(item.operation.budget_event.amount_centavos)} · ${item.operation.budget_event.state}`
-                    : `Receipt chain ${item.operation.budget_event.receipt_chain_id}`}
-              </p>
-              <a
-                className="text-accent underline"
-                href={`/budget?month=${item.operation.budget_event.month}`}
-              >
-                Review current budget before trying again →
-              </a>
-            </div>
-          )}
-          {!!item.operation.schedule_events?.length && (
-            <details className="mt-2 space-y-2 break-words">
-              <summary>Saved scheduling draft</summary>
-              {item.operation.schedule_events.map((event) => (
-                <p key={event.id}>
-                  {event.type === 'schedule'
-                    ? `${event.name} · ${event.kind} · ${event.state} · starts ${event.start_on} · nominal day ${event.day} · ${formatPHP(sumCentavos([...event.amounts, ...event.fees]))} entered total`
-                    : event.type === 'occurrence'
-                      ? `Due ${event.due_on} · ${formatPHP(sumCentavos([event.amount_centavos, event.fee_centavos]))}`
-                      : event.type === 'payment'
-                        ? `Payment links: ${event.allocations.map((a) => formatPHP(a.amount_centavos)).join(', ')}`
-                        : event.type === 'reservation'
-                          ? `Reservation ${formatPHP(event.amount_centavos)}`
-                          : `Occurrence ${event.state}`}
-                </p>
-              ))}
-              <Link className="inline-block text-accent underline" to="/recurring">
-                Review current Upcoming items before trying again →
-              </Link>
-            </details>
-          )}
-          {item.operation.action === 'correct' && (
-            <button
-              type="button"
-              onClick={() => {
-                const draft = groupChains(item.operation.rows)[0]?.head,
-                  chainId =
-                    item.operation.predecessor?.[0]?.financial?.chain_id ??
-                    item.operation.predecessor?.[0]?.group_id
-                const active = groupChains(rows ?? []).find(
-                  (chain) =>
-                    (chain.head.legs[0].financial?.chain_id ?? chain.head.groupId) === chainId &&
-                    !chain.head.voided,
-                )?.head
-                if (draft && active) void onFix(draft, active.legs)
-                else
-                  toast.show(
-                    'There is no active version to correct. The saved draft remains available.',
-                    'error',
-                  )
-              }}
-              className="press mt-2 rounded border border-line p-2"
-            >
-              Review saved correction draft
-            </button>
-          )}
-        </section>
+        <DraftReview
+          key={item.id}
+          draft={item}
+          envelopes={envelopes}
+          onCorrect={() => {
+            const draft = groupChains(item.operation.rows)[0]?.head,
+              chainId =
+                item.operation.predecessor?.[0]?.financial?.chain_id ??
+                item.operation.predecessor?.[0]?.group_id
+            const active = groupChains(rows ?? []).find(
+              (chain) =>
+                (chain.head.legs[0].financial?.chain_id ?? chain.head.groupId) === chainId &&
+                !chain.head.voided,
+            )?.head
+            if (draft && active) void onFix(draft, active.legs)
+            else
+              toast.show(
+                'There is no active version to correct. The saved draft remains available.',
+                'error',
+              )
+          }}
+        />
       ))}
       <div className="flex flex-col gap-2">
         <div className="flex gap-2">
@@ -1035,6 +1011,9 @@ export function History() {
           <div className="divide-y divide-line">
             {groups.map((group) => (
               <div key={group.groupId}>
+                {Date.parse(group.occurredAt) > asOf && (
+                  <p>Pending · excluded from current totals</p>
+                )}
                 {!matchedIds.has(group.groupId) && (
                   <p className="mb-1 text-xs text-ink-mute">
                     Current version is outside these filters; shown as audit context only.

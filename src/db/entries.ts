@@ -1,3 +1,4 @@
+import { ledgerSession, checkLedgerSession } from './ledger-session'
 // Ledger data layer, LOCAL-FIRST since Phase 6: every read comes from the
 // Dexie mirror, every write lands in the mirror + outbox atomically and syncs
 // in the background. The §1 rules still hold — append-only, client UUIDs,
@@ -276,7 +277,9 @@ async function insertRows(
   intent?: MovementIntent,
   budget?: { month?: string; expected?: ExpectedEvent },
 ): Promise<void> {
+  const session = ledgerSession
   if (predecessor || budget?.month || budget?.expected || (await financialCapability())) {
+    checkLedgerSession(session)
     if (!rows.length) return
     const id = crypto.randomUUID(),
       at = nowIso()
@@ -317,6 +320,7 @@ async function insertRows(
     })
     return
   }
+  checkLedgerSession(session)
   await applyLocalInsert(rows)
 }
 

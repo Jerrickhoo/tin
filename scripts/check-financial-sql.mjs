@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { checkGoalsSql } from './check-goals-sql.mjs'
 import { checkSchedulesSql } from './check-schedules-sql.mjs'
 process.on('uncaughtException', (error) => {
-  console.error(error.message, error.where ?? '')
+  console.error(error.message, error.where ?? '', error.query?.slice(0, 160))
   process.exit(1)
 })
 const { PGlite } = await import(
@@ -293,6 +293,43 @@ await reject(
     origin_group_id: principal.rows[0].group_id,
   }),
 )
+// Reversing a principal must reverse both sides. A stale payment cannot revive it.
+const changeStatus = (group, action = 'void', extra = {}) => ({
+  id: randomUUID(),
+  recorded_at: new Date().toISOString(),
+  rows: [],
+  action,
+  target_group_id: group,
+  ...extra,
+})
+await reject(changeStatus(principal.rows[0].group_id, 'void', { cancel_obligation_id: debtId }))
+const reversed = command('borrow_principal', 200000)
+reversed.obligation = {
+  ...principal.obligation,
+  id: randomUUID(),
+  type: 'payable_principal',
+  amount_centavos: 200000,
+  origin_group_id: reversed.rows[0].group_id,
+}
+await call(reversed)
+const reversal = changeStatus(reversed.rows[0].group_id, 'void', {
+  cancel_obligation_id: reversed.obligation.id,
+})
+await call(reversal)
+await call(reversal)
+await reject(changeStatus(reversed.rows[0].group_id, 'restore'))
+const returned = command('purchase', -150000)
+await call(returned)
+const returnOp = command('merchant_refund', 30000, { origin_group_id: returned.rows[0].group_id })
+await call(returnOp)
+await reject(changeStatus(returned.rows[0].group_id))
+await call(changeStatus(returnOp.rows[0].group_id))
+await call(changeStatus(returned.rows[0].group_id))
+await reject(changeStatus(returnOp.rows[0].group_id, 'restore'))
+const futureActual = command('ordinary_income', 3000000)
+futureActual.rows[0].occurred_at = new Date(Date.now() + 86400000).toISOString()
+await reject(futureActual)
+passed += 6
 // Check and reconciliation use a complete snapshot, including queued writes
 // already pushed in FIFO order, and refuse a preview after new activity.
 const activeRows = (await db.query('select id,voided_at from public.entries')).rows
@@ -550,6 +587,24 @@ await db.query("select set_config('request.jwt.claim.sub',$1,false)", [user])
 assert.ok((await db.query('select count(*)::int n from public.entries')).rows[0].n > 0)
 passed++
 await db.query('select public.reset_account()')
+await assert.rejects(db.query('select public.reset_account()'), { code: 'PT409' })
+await assert.rejects(
+  db.query('select public.apply_financial_operation($1)', [command('purchase', -1)]),
+  { code: 'PT409' },
+)
+await assert.rejects(
+  db.query(
+    "insert into public.entries(id,group_id,kind,envelope_id,amount_centavos,occurred_at) values($1,$1,'income',$2,100,now())",
+    [randomUUID(), env],
+  ),
+  { code: 'PT409' },
+)
+passed++
+assert.equal((await db.query('select public.ledger_generation() g')).rows[0].g.generation, 1)
+passed += 3
+await db.exec(
+  "select set_config('request.headers',(current_setting('request.headers')::jsonb || jsonb_build_object('x-tin-owner',auth.uid(),'x-tin-generation','1'))::text,false)",
+)
 passed++
 assert.equal((await db.query('select count(*)::int n from public.entries')).rows[0].n, 0)
 passed++
@@ -588,6 +643,7 @@ await reject({
 await reject(command('ordinary_income', 1, { obligation_id: debtId }))
 await reject(command('purchase', -1, { origin_group_id: purchase.rows[0].group_id }))
 await db.query("select set_config('request.jwt.claim.sub',$1,false)", [legacyUser])
+await db.exec('select set_config(\'request.headers\',\'{"x-client-info":"tin-ledger/2"}\',false)')
 const legacy = (
   await db.query('select financial,money_type,amount_centavos from public.entries where id=$1', [
     legacyEntry,

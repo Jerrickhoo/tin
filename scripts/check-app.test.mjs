@@ -34,7 +34,21 @@ test('release gate accepts authenticated-only capability discovery without loggi
       }),
     }
   })
-  assert.equal(paths.length, 4)
+  assert.equal(paths.length, 7)
+  for (const name of [
+    'subscription_cycles_capabilities',
+    'ledger_generation_capabilities',
+    'correction_capabilities',
+  ]) {
+    assert.ok(paths.some((path) => path.endsWith('/' + name)))
+    await assert.rejects(
+      checkReleaseSchema(config, async (url) => ({
+        ok: !url.endsWith('/' + name),
+        json: async () => (url.endsWith('/' + name) ? { code: 'PGRST202' } : 1),
+      })),
+      new RegExp(name),
+    )
+  }
 })
 test('release gate refuses a missing schema and ambiguous authentication failures', async () => {
   for (const code of ['PGRST202', 'PGRST301'])

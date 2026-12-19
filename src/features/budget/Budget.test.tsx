@@ -125,7 +125,7 @@ it('navigates future months, empty states, linked actual receipt and stored far-
   expect(
     within(screen.getByLabelText('Budget month')).getByRole('option', { name: 'January 2029' }),
   ).toBeTruthy()
-  fireEvent.click(screen.getByRole('link', { name: /View this actual receipt/ }))
+  fireEvent.click(screen.getByRole('link', { name: /View income in History/ }))
   expect(screen.getByText('Actual receipt page')).toBeTruthy()
   expect(await (await localDb()).entries.count()).toBe(2)
 })

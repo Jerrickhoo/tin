@@ -66,6 +66,35 @@ const cases = [
   },
 ] as const
 
+function renderLogin(loading = false) {
+  render(
+    <MemoryRouter>
+      <SessionContext.Provider value={{ session: null, loading }}>
+        <Login />
+      </SessionContext.Provider>
+    </MemoryRouter>,
+  )
+}
+
+it('keeps the login form hidden until the session check finishes', () => {
+  renderLogin(true)
+  expect(screen.getByRole('status').textContent).toBe('Opening Tin…')
+  expect(screen.queryByLabelText('Email')).toBeNull()
+})
+
+it('reveals and hides the password without changing it or submitting', () => {
+  renderLogin()
+  const field = screen.getByLabelText<HTMLInputElement>('Password')
+  fireEvent.change(field, { target: { value: 'example' } })
+  expect(field.type).toBe('password')
+  fireEvent.click(screen.getByRole('button', { name: 'Show password' }))
+  expect(field.type).toBe('text')
+  fireEvent.click(screen.getByRole('button', { name: 'Hide password' }))
+  expect(field.type).toBe('password')
+  expect(field.value).toBe('example')
+  expect(auth.signInWithPassword).not.toHaveBeenCalled()
+})
+
 it.each(cases)(
   '$button recovers from a rejected request and permits a successful retry',
   async ({ Form, method, button, email, password, signedIn, success }) => {
@@ -109,11 +138,7 @@ it('explains an invalid credential response without echoing its message', async 
   auth.signInWithPassword.mockResolvedValue({
     error: { code: 'invalid_credentials', message: 'private server text' },
   })
-  render(
-    <MemoryRouter>
-      <Login />
-    </MemoryRouter>,
-  )
+  renderLogin()
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'test@example.test' } })
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong-password' } })
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }))

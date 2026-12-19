@@ -6,9 +6,11 @@ import { useLedger, useToast } from '../../app-context'
 import { supabase } from '../../db/supabase'
 import { wipeLocalCaches } from '../../db/cacheWipe'
 import {
+  localDb,
   discardOutboxRow,
   localRowCounts,
   outboxCount,
+  unownedRecordCount,
   stuckOutboxRow,
   type LocalRowCounts,
   type OutboxRow,
@@ -437,6 +439,8 @@ function MoneySummarySection() {
   const { version } = useLedger()
   const [lastChecks, setLastChecks] = useState<Record<string, string>>({})
   const [snapshot, setSnapshot] = useState<MoneyTypeSnapshot>(readMoneyTypeSnapshot)
+  const [readState, setReadState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [retry, setRetry] = useState(0)
   const [live, setLive] = useState<MoneyTypeTotals>(emptyMoneyTypeTotals)
   const [inputValues, setInputValues] = useState<Record<'online' | 'reallife', string>>(() => {
     const initial = readMoneyTypeSnapshot()
@@ -475,15 +479,36 @@ function MoneySummarySection() {
           )
             checks[event.details.account] = event.details.as_of
         setLastChecks(checks)
+        setReadState('ready')
       } catch {
-        if (active) setLive(emptyMoneyTypeTotals())
+        if (active) setReadState('failed')
       }
     })()
 
     return () => {
       active = false
     }
-  }, [version, now])
+  }, [version, now, retry])
+  if (readState !== 'ready')
+    return (
+      <section className="card p-4" role="status">
+        {readState === 'loading' ? (
+          'Loading account balances…'
+        ) : (
+          <>
+            Account balances unavailable.{' '}
+            <button
+              onClick={() => {
+                setReadState('loading')
+                setRetry((n) => n + 1)
+              }}
+            >
+              Retry
+            </button>
+          </>
+        )}
+      </section>
+    )
 
   const liveTotal = live.online + live.reallife + live.untagged
 
@@ -504,7 +529,7 @@ function MoneySummarySection() {
   function save() {
     writeMoneyTypeSnapshot(snapshot)
     window.dispatchEvent(new Event(MONEY_TYPE_UPDATED_EVENT))
-    toast.show('Legacy targets saved for reference; ledger balances are unchanged')
+    toast.show('Balance targets saved. Your recorded balances are unchanged.')
   }
 
   // Untagged is live-only and has no input: it is the residual the ledger
@@ -532,15 +557,17 @@ function MoneySummarySection() {
       <p className="mt-1 mb-3 text-sm text-ink-soft">Saved targets don’t change your balance.</p>
       <div className="mb-3 rounded-2xl border border-line/70 bg-base/50 p-3">
         <p className="text-[0.65rem] font-semibold uppercase tracking-[0.24em] text-ink-mute">
-          Available balance
+          Total balance
         </p>
         <p className="mt-1 text-lg font-semibold text-ink tabular-nums">{formatPHP(liveTotal)}</p>
         <p className="mt-2 text-xs text-ink-soft">
-          {totalDelta === 0
-            ? 'Your saved targets add up to your current balance.'
-            : totalDelta > 0
-              ? `${formatPHP(totalDelta)} of your balance is not covered by these targets.`
-              : `Your targets are ${formatPHP(Math.abs(totalDelta))} more than you actually have.`}
+          {snapshot.online === null && snapshot.reallife === null
+            ? 'No targets set. Showing your recorded balances.'
+            : totalDelta === 0
+              ? 'Your saved targets add up to your current balance.'
+              : totalDelta > 0
+                ? `${formatPHP(totalDelta)} of your balance is not covered by these targets.`
+                : `Your targets are ${formatPHP(Math.abs(totalDelta))} more than you actually have.`}
         </p>
         {live.untagged !== 0 && (
           <p className="mt-1.5 text-xs text-ink-mute tabular-nums">
@@ -565,9 +592,12 @@ function MoneySummarySection() {
       <button
         type="button"
         onClick={save}
+        disabled={Object.values(inputValues).some(
+          (v) => v.trim() !== '' && parseAmountToCentavos(v) === null,
+        )}
         className="mt-3 rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent"
       >
-        Save current money
+        Save balance targets
       </button>
     </section>
   )
@@ -584,11 +614,13 @@ function MoneySummarySection() {
  * A restore is bulk money movement, and the one thing it must never be is a
  * single tap away from a file picker.
  */
-function RestoreSection() {
+function RestoreSection({ onChecked }: { onChecked: (summary: string | null) => void }) {
   const toast = useToast()
   const { bump } = useLedger()
   const fileInput = useRef<HTMLInputElement>(null)
   const [plan, setPlan] = useState<RestorePlan | null>(null)
+  const source = useRef<ReturnType<typeof parseBundle> | null>(null)
+  const choices = useRef<Record<string, string>>({})
   const [fileName, setFileName] = useState('')
   const [busy, setBusy] = useState<'reading' | 'writing' | null>(null)
 
@@ -598,11 +630,31 @@ function RestoreSection() {
     if (fileInput.current) fileInput.current.value = ''
   }
 
+  function reviewPlan(plan: RestorePlan) {
+    setPlan(plan)
+    const date = plan.exportedAt && Date.parse(plan.exportedAt)
+    onChecked(
+      !isBlocked(plan) && date && Number.isFinite(date)
+        ? 'Checked file exported ' +
+            new Date(date).toLocaleString() +
+            ' · ' +
+            plan.rows.length +
+            ' entries, ' +
+            (plan.obligations?.length ?? 0) +
+            ' obligations, ' +
+            (plan.audit?.length ?? 0) +
+            ' history records. Later activity, legacy recurring templates and unresolved drafts are excluded.'
+        : null,
+    )
+  }
   async function onPick(file: File) {
+    onChecked(null)
     setBusy('reading')
     try {
       const bundle = parseBundle(await file.text())
-      setPlan(await planRestoreFromBundle(bundle))
+      source.current = bundle
+      choices.current = {}
+      reviewPlan(await planRestoreFromBundle(bundle))
       setFileName(file.name)
     } catch (err) {
       reset()
@@ -615,10 +667,10 @@ function RestoreSection() {
   async function confirm(ready: RestorePlan) {
     setBusy('writing')
     try {
-      const result = await applyRestore(ready)
+      await applyRestore(ready)
       bump()
       reset()
-      toast.show(`Restored ${result.rows} entries — syncing them up now`)
+      toast.show(`Restored ${ready.newCount} records — syncing them up now`)
     } catch (err) {
       toast.show(errorMessage(err, 'restore the backup'), 'error')
     } finally {
@@ -656,6 +708,49 @@ function RestoreSection() {
         <div className="flex flex-col gap-3">
           <div className="rounded-xl border border-line bg-base/60 px-3 py-2.5 text-sm">
             <p className="truncate font-medium text-ink">{fileName}</p>
+            <p>
+              File read locally · exported{' '}
+              {plan.exportedAt && Number.isFinite(Date.parse(plan.exportedAt))
+                ? new Date(plan.exportedAt).toLocaleString()
+                : 'on an unknown date'}
+            </p>
+            <p>
+              {plan.obligations?.length ?? 0} obligations · {plan.audit?.length ?? 0} history and
+              plan records. Legacy recurring templates and unresolved drafts are excluded.
+            </p>
+            {plan.ambiguous?.map((a) => (
+              <label key={a.source}>
+                Choose a match for {a.name}
+                <select
+                  defaultValue=""
+                  disabled={!!busy}
+                  onChange={async (e) => {
+                    choices.current[a.source] = e.target.value
+                    setBusy('reading')
+                    try {
+                      reviewPlan(await planRestoreFromBundle(source.current!, choices.current))
+                    } catch (err) {
+                      reset()
+                      toast.show(errorMessage(err, 'map backup'), 'error')
+                    } finally {
+                      setBusy(null)
+                    }
+                  }}
+                >
+                  <option value="" disabled>
+                    Select one
+                  </option>
+                  {a.options.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name} · {o.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            {plan.conflicts?.map((id) => (
+              <p key={id}>Conflict · {id} differs from this ledger. Nothing will be overwritten.</p>
+            ))}
             <p className="mt-1 text-ink-soft tabular-nums">
               {plan.rows.length} ledger rows in {plan.groupCount} entries
             </p>
@@ -665,7 +760,7 @@ function RestoreSection() {
             </p>
           </div>
 
-          {blocked && (
+          {(plan.missingEnvelopes.length > 0 || plan.missingCategories.length > 0) && (
             <div className="rounded-xl border border-neg/40 bg-neg/10 px-3 py-2.5 text-sm">
               {/* Refused UP FRONT and named, rather than let through to fail in
                   the outbox. The queue is strict FIFO, so a row the server
@@ -711,7 +806,7 @@ function RestoreSection() {
                 ? 'Restoring…'
                 : plan.newCount === 0
                   ? 'Nothing new to restore'
-                  : `Restore ${plan.groupCount} entries`}
+                  : `Restore ${plan.newCount} records`}
             </button>
             <button
               type="button"
@@ -724,6 +819,35 @@ function RestoreSection() {
           </div>
         </div>
       )}
+    </section>
+  )
+}
+
+/** Tell the person when this device holds records that no account claims. */
+function UnownedRecordsNotice() {
+  const [count, setCount] = useState(0)
+  useEffect(() => {
+    let active = true
+    unownedRecordCount()
+      .then((found) => {
+        if (active) setCount(found)
+      })
+      // A store that cannot be read is left alone, the same as before.
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+  if (count === 0) return null
+  return (
+    <section className="card p-4" aria-label="Older records on this device">
+      <h3 className="font-semibold">
+        {count} older {count === 1 ? 'record is' : 'records are'} stored on this device
+      </h3>
+      <p className="mt-1 text-sm text-ink-soft">
+        An early version of Tin saved them without noting whose they are. They are not in your
+        balances and were not sent anywhere. To keep them, do not clear this browser’s data.
+      </p>
     </section>
   )
 }
@@ -746,10 +870,12 @@ function DangerZone({
   onBackup,
   backupBusy,
   lastExport,
+  checkedFile,
 }: {
   onBackup: () => void | Promise<void>
   backupBusy: boolean
   lastExport: string | null
+  checkedFile: string | null
 }) {
   const { session } = useSession()
   const { version, bump } = useLedger()
@@ -849,8 +975,8 @@ function DangerZone({
                   : 'repayment records and financial audit events'}
               </li>
               <li>
-                the saved online/cash targets, week preference, balance reminders and your
-                last-backup date
+                the saved online/cash targets, week preference, balance reminders and your last JSON
+                download request date
               </li>
             </ul>
           </div>
@@ -861,17 +987,10 @@ function DangerZone({
               Your login, password and two-factor setup are untouched — you stay signed in on every
               device. This resets the data, it does not close the account.
             </p>
-            {/* The one thing a user cannot work out for themselves, said at the
-                moment it becomes true. The delta pull carries CHANGES forward
-                by updated_at and a deleted row has no updated_at to carry — so
-                another device keeps rendering the old ledger indefinitely, and
-                worse, pushes any queued write back into the fresh account.
-                Logging out there wipes its mirror wholesale (6.6), which is the
-                whole fix. */}
             <p className="mt-2 text-ink-mute">
-              Back up unsynced entries and log out on your other devices before resetting. Log back
-              in afterwards to load the fresh account. Devices left signed in keep their old copy
-              and may sync queued writes back into this account.
+              Offline devices can show the previous ledger until they reconnect. Unsent changes from
+              that ledger are isolated for manual recovery in Settings. Export drafts before signing
+              out.
             </p>
           </div>
 
@@ -888,8 +1007,12 @@ function DangerZone({
           >
             <p>
               {lastExport === null
-                ? 'You have never exported a backup. Everything above is about to exist nowhere.'
-                : `Last backup: ${new Date(lastExport).toLocaleDateString()}. Anything logged since then is not in it.`}
+                ? 'No JSON download recorded here. Check a saved file before resetting.'
+                : `Last JSON download requested ${new Date(lastExport).toLocaleDateString()}. Verify the saved file in Restore before resetting.`}
+            </p>
+            <p>
+              {checkedFile ??
+                'No compatible file checked in this session. Open your JSON file in Restore to check it.'}
             </p>
             <button
               type="button"
@@ -904,8 +1027,8 @@ function DangerZone({
           {pending > 0 && (
             <p className="rounded-xl border border-neg/40 px-3 py-2.5 text-sm text-ink-soft">
               {pending} write{pending === 1 ? '' : 's'} on this device{' '}
-              {pending === 1 ? 'has' : 'have'} not reached the server yet. The reset discards
-              {pending === 1 ? ' it' : ' them'} too.
+              {pending === 1 ? 'has' : 'have'} not reached the server yet. After reset, use Export
+              recovery drafts to review these changes.
             </p>
           )}
 
@@ -961,6 +1084,7 @@ export function Settings() {
   const toast = useToast()
   const [busy, setBusy] = useState<'json' | 'csv' | null>(null)
   const [lastExport, setLastExport] = useState<string | null>(() => getLastExport())
+  const [checkedFile, setCheckedFile] = useState<string | null>(null)
   const reminder = exportReminderStatus(lastExport, new Date())
 
   async function exportAs(kind: 'json' | 'csv') {
@@ -985,9 +1109,9 @@ export function Settings() {
           'text/csv',
         )
       }
-      recordExport()
+      if (kind === 'json') recordExport()
       setLastExport(getLastExport())
-      toast.show(`Exported ${entries.length} entries — your data outlives any backend`)
+      toast.show(`Download requested for ${entries.length} entries. Check the saved file.`)
     } catch (err) {
       toast.show(errorMessage(err, 'export the backup'), 'error')
     } finally {
@@ -998,11 +1122,15 @@ export function Settings() {
   async function logout() {
     // ROADMAP 6.6: unsynced writes die with the wipe — never silently
     try {
-      const pending = await outboxCount()
+      const db = await localDb()
+      const pending =
+        (await outboxCount()) +
+        (await db.recovery.count()) +
+        (await db.financialJournal.where('status').equals('conflict').count())
       if (pending > 0) {
         const ok = window.confirm(
-          `${pending} write${pending === 1 ? '' : 's'} haven't reached the server yet ` +
-            `(you're probably offline). Logging out deletes them from this device forever. Log out anyway?`,
+          `${pending} write${pending === 1 ? '' : 's'} or recovery drafts remain. Cancel to sync or export drafts in Settings. ` +
+            `Logging out deletes them from this device forever. Log out anyway?`,
         )
         if (!ok) return
       }
@@ -1069,7 +1197,7 @@ export function Settings() {
         <div className="settings-links grid gap-2 md:grid-cols-2">
           <OpeningBalancesCard />
           <NavCard to="/import" title="Import a statement" />
-          <NavCard to="/split" title="Split playground" />
+          <NavCard to="/split" title="70/20/10 guide" />
         </div>
       </SettingsGroup>
 
@@ -1078,6 +1206,35 @@ export function Settings() {
       </SettingsGroup>
 
       <SettingsGroup title="Your data">
+        <UnownedRecordsNotice />
+        <section className="card p-4">
+          <h3>Unsent changes and reset recovery</h3>
+          <p>
+            Review work isolated after a reset before entering it again. This private file is for
+            manual recovery only.
+          </p>
+          <button
+            className="underline"
+            onClick={async () => {
+              try {
+                const db = await localDb()
+                const data = await db.transaction('r', db.tables, async () => ({
+                  isolated: await db.recovery.toArray(),
+                  queue: await db.outbox.toArray(),
+                  drafts: await db.financialJournal
+                    .where('status')
+                    .anyOf('pending', 'conflict')
+                    .toArray(),
+                }))
+                downloadFile('tin-drafts.json', JSON.stringify(data, null, 2), 'application/json')
+              } catch (err) {
+                toast.show(errorMessage(err, 'export drafts'), 'error')
+              }
+            }}
+          >
+            Export recovery drafts
+          </button>
+        </section>
         <section className="card p-4">
           <h3 className="font-display text-[0.6875rem] leading-relaxed">Export ledger</h3>
           <p className="mt-1 mb-3 text-sm text-ink-soft">
@@ -1097,7 +1254,7 @@ export function Settings() {
               onClick={() => exportAs('json')}
               className="press flex-1 rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent disabled:opacity-50"
             >
-              {busy === 'json' ? 'Exporting…' : 'JSON (full)'}
+              {busy === 'json' ? 'Exporting…' : 'JSON (ledger)'}
             </button>
             <button
               type="button"
@@ -1110,7 +1267,7 @@ export function Settings() {
           </div>
         </section>
 
-        <RestoreSection />
+        <RestoreSection onChecked={setCheckedFile} />
       </SettingsGroup>
 
       <SettingsGroup title="Updates">
@@ -1140,6 +1297,7 @@ export function Settings() {
           onBackup={() => exportAs('json')}
           backupBusy={busy === 'json'}
           lastExport={lastExport}
+          checkedFile={checkedFile}
         />
       </SettingsGroup>
     </main>

@@ -36,6 +36,7 @@ beforeEach(async () => {
   const db = await localDb()
   await db.meta.bulkPut([
     { key: 'schedules_version', value: '1' },
+    { key: 'subscription_cycles_version', value: '1' },
     { key: 'goals_version', value: '1' },
   ])
   await db.envelopes.put(env)
@@ -111,7 +112,8 @@ it('keeps creation drafts through review cancellation and creates reminders with
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm reviewed change' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(await (await localDb()).entries.count()).toBe(1)
-  expect(await screen.findByRole('heading', { name: 'Music' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: /Subscriptions/ }))
+  expect(await screen.findByRole('button', { name: /Music/ })).toBeTruthy()
 })
 it('blocks an already-expensed upfront purchase before saving installment plans', async () => {
   open()
@@ -124,9 +126,12 @@ it('blocks an already-expensed upfront purchase before saving installment plans'
   fireEvent.change(screen.getByLabelText(/Principal amounts/), {
     target: { value: '1000\n1000\n1000' },
   })
-  fireEvent.change(screen.getByLabelText('Has this purchase already been recorded?'), {
-    target: { value: 'upfront' },
-  })
+  fireEvent.change(
+    screen.getByLabelText('Did you already record the full purchase price as an expense?'),
+    {
+      target: { value: 'upfront' },
+    },
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Review schedule' }))
   expect(screen.queryByRole('dialog', { name: 'Save schedule?' })).toBeNull()
   expect(scheduleEvents(await (await localDb()).audit.toArray())).toHaveLength(0)
@@ -134,10 +139,9 @@ it('blocks an already-expensed upfront purchase before saving installment plans'
 it('shows separate funds and budget, confirms actual dates/accounts, and voids the same linked expense', async () => {
   await definition()
   open()
-  await screen.findByRole('heading', { name: 'Music' })
-  const section = screen.getByRole('region', { name: 'Music' })
-  const next = screen.getByRole('link', { name: /Music.*299.00.*Review/ })
+  const next = await screen.findByRole('link', { name: /Music.*299.00.*Review/ })
   fireEvent.click(next)
+  const section = await screen.findByRole('region', { name: 'Music' })
   await waitFor(() => expect(section.querySelector('details')?.open).toBe(true))
   expect(next.getAttribute('href')).toBe('/recurring#' + section.querySelector('details')?.id)
   expect(within(section).getAllByText(/Account funds \(Online\)/).length).toBeGreaterThan(0)
@@ -152,6 +156,13 @@ it('shows separate funds and budget, confirms actual dates/accounts, and voids t
   expect((await db.entries.toArray()).find((r) => r.kind === 'expense')?.money_type).toBe(
     'reallife',
   )
+  fireEvent.click(screen.getByRole('link', { name: /Subscriptions/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Music.*Paid this month/ }))
+  const history = screen.getByRole('region', { name: 'Music' })
+  const paid = [...history.querySelectorAll('details')].find((d) =>
+    d.querySelector('summary')?.textContent?.includes('paid'),
+  )!
+  fireEvent.click(paid.querySelector('summary')!)
   await screen.findByRole('link', { name: 'Open payment in History' })
   fireEvent.click(screen.getByRole('button', { name: 'Void linked payment' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm reviewed change' }))
@@ -180,4 +191,33 @@ it('leads with the next subscription even when it starts beyond next month', asy
   const next = await screen.findByRole('link', { name: /Music.*Review/ })
   expect(next.textContent).toContain(start)
   expect(await (await localDb()).entries.count()).toBe(1)
+})
+
+it('creates a weekly subscription with its first reservation in one review, then filters and pauses tracking', async () => {
+  open()
+  fireEvent.click(await screen.findByRole('link', { name: /Subscriptions/ }))
+  fireEvent.click(screen.getByRole('button', { name: /Add subscription/ }))
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Streaming' } })
+  fireEvent.change(screen.getByLabelText('Billing cycle'), { target: { value: 'weekly' } })
+  fireEvent.change(screen.getByLabelText('Weekly amount'), { target: { value: '125' } })
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: cat.id } })
+  fireEvent.click(screen.getByRole('button', { name: 'Online' }))
+  fireEvent.click(screen.getByLabelText(/Reserve funds for the first renewal/))
+  fireEvent.click(screen.getByRole('button', { name: 'Review schedule' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm reviewed change' }))
+  const db = await localDb()
+  const card = await screen.findByRole('button', { name: /Streaming.*Reserved/ })
+  expect(scheduleEvents(await db.audit.toArray()).map((e) => e.type)).toEqual([
+    'schedule',
+    'occurrence',
+    'reservation',
+  ])
+  expect(await db.entries.count()).toBe(1)
+  fireEvent.click(card)
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm reviewed change' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Paused' }))
+  expect(await screen.findByRole('button', { name: /Streaming.*paused/ })).toBeTruthy()
+  expect(await db.entries.count()).toBe(1)
 })

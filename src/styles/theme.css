@@ -843,43 +843,73 @@ body::after {
   animation: blink 1.06s steps(1, end) infinite;
 }
 
-/* ============================================================
-   Motion — §6: 150–200 ms on sheets, none on data.
-   Numbers still just change. It's a ledger, not a slot machine.
-   Everything is stepped now, so transitions read as frames.
-   ============================================================ */
+/* Brief entrances only. Route content fades in place so fixed controls and
+   sticky headers keep their positions, even while the user is scrolling. */
+:root {
+  --tin-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
 
-@keyframes sheet-in {
+@keyframes page-in {
   from {
-    transform: translateY(100%);
+    opacity: 0.6;
   }
 }
-.sheet-in {
-  animation: sheet-in 180ms steps(6, end);
-}
 
-/* Above md the same panel is a centred dialog, not a sheet riding up from the
-   bottom edge. Declared here rather than as a `md:` class so the reduced-motion
-   block below still switches both off with one rule. */
-@keyframes dialog-in {
+@keyframes fade-in {
   from {
     opacity: 0;
-    transform: translateY(0.5rem);
   }
 }
-@media (min-width: 48rem) {
+
+/* The drag handle owns transform. Keep its movement independent of entry. */
+@keyframes surface-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--enter-offset);
+  }
+}
+
+@keyframes coin-in {
+  from {
+    opacity: 0;
+    translate: 0 -12px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  main.mx-auto {
+    animation: page-in 150ms ease-out;
+  }
+
+  .savings-tin {
+    overflow: visible;
+  }
+  .tin-coin {
+    animation: coin-in 340ms var(--tin-ease);
+  }
+  .tin-glint {
+    animation: fade-in 160ms ease-out 160ms backwards;
+  }
+
   .sheet-in {
-    animation: dialog-in 140ms steps(4, end);
+    --enter-offset: 18px;
+    animation: surface-in 180ms var(--tin-ease);
   }
-}
-
-@keyframes scrim-in {
-  from {
-    opacity: 0;
+  @media (min-width: 48rem) {
+    .sheet-in {
+      --enter-offset: 8px;
+    }
   }
-}
-.scrim-in {
-  animation: scrim-in 180ms steps(4, end);
+  .scrim-in {
+    animation: fade-in 160ms ease-out;
+  }
+  .toast-in {
+    --enter-offset: 6px;
+    animation: surface-in 150ms var(--tin-ease);
+  }
+  .entry-mode-highlight {
+    transition: transform 170ms var(--tin-ease);
+  }
 }
 
 /* Held as a no-op rather than deleted. The class is still applied by four
@@ -891,8 +921,6 @@ body::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sheet-in,
-  .scrim-in,
   .blink {
     animation: none;
   }

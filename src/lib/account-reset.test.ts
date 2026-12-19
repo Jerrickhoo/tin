@@ -77,6 +77,12 @@ describe('describeResetSummary', () => {
     )
   })
 
+  it('does not call an unlisted reset empty', () => {
+    expect(describeResetSummary(summary({ uncounted: true }))).toBe(
+      'Your account has been reset. The list of deleted items did not reach this device.',
+    )
+  })
+
   it('says nothing happened rather than claiming a success', () => {
     // An all-zero result means the reset reached an already-empty account — or
     // reached nothing at all. Either way, reporting it as a deletion is how

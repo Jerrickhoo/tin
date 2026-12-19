@@ -44,12 +44,18 @@ function withIntent(intent: MovementIntent, amount_centavos: number, dayKey: str
 }
 
 /** Balance is derived from the same rows, as it is on Home. */
-function paceOf(rows: EntryRow[], todayKey: string, carried = 0, schedule?: ScheduleEvent) {
+function paceOf(
+  rows: EntryRow[],
+  todayKey: string,
+  carried = 0,
+  schedule?: ScheduleEvent,
+  bills?: ReadonlySet<string>,
+) {
   const balance = rows
     .filter((r) => r.envelope_id === 'needs' && r.voided_at === null)
     .reduce((sum, r) => sum + r.amount_centavos, carried)
   const days = selectedDays(todayKey.slice(0, 7), todayKey, schedule, schedule)
-  return envelopePace(rows, 'needs', balance, todayKey, days)
+  return envelopePace(rows, 'needs', balance, todayKey, days, bills)
 }
 
 describe('the bar: what is left of this month’s money', () => {
@@ -225,6 +231,77 @@ describe('the mark: how low it can go tonight and still last the month', () => {
     const pace = paceOf([income(500_000, '2026-07-30')], '2026-07-30', -50_000)
     expect(pace.paceCentavos).toBeGreaterThanOrEqual(0)
     expect(pace.paceCentavos).toBeLessThanOrEqual(pace.setAsideCentavos)
+  })
+})
+
+describe('scheduled bills: used, but not paced', () => {
+  /** ₱6,100 in, a ₱3,000 bill, and ₱100 a day for the remaining ₱3,100. */
+  const bill = expense(300_000, '2026-07-01')
+  const bills = new Set([bill.group_id])
+  const days = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      expense(10_000, `2026-07-${String(i + 1).padStart(2, '0')}`),
+    )
+
+  it.each([1, 15, 25, 31])('is exactly on the mark on day %i of a perfect month', (day) => {
+    const rows = [income(610_000, '2026-07-01'), bill, ...days(day)]
+    const today = `2026-07-${String(day).padStart(2, '0')}`
+    const pace = paceOf(rows, today, 0, undefined, bills)
+    expect(pace.paceCentavos).toBe(pace.leftCentavos)
+    // The bar still shows the bill as used.
+    expect(pace).toMatchObject({
+      setAsideCentavos: 610_000,
+      usedCentavos: 300_000 + day * 10_000,
+    })
+  })
+
+  it('still catches everyday overspending on top of the bill', () => {
+    const rows = [income(610_000, '2026-07-01'), bill, ...days(15), expense(50_000, '2026-07-15')]
+    const pace = paceOf(rows, '2026-07-15', 0, undefined, bills)
+    expect(pace.paceCentavos - pace.leftCentavos).toBe(50_000)
+  })
+
+  it('counts an unlinked purchase of the same size', () => {
+    const pace = paceOf([income(610_000, '2026-07-01'), bill], '2026-07-01')
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
+  })
+
+  it('takes the bill from money already there, so a later payday is paced in full', () => {
+    // Nothing of the ₱3,000 carried in survives the bill. After the 15th, 16 of
+    // the payday's 20 days remain.
+    const rows = [bill, income(200_000, '2026-07-12')]
+    expect(paceOf(rows, '2026-07-15', 300_000, undefined, bills).paceCentavos).toBe(160_000)
+  })
+
+  it('follows a corrected payment through its chain', () => {
+    const fixed = withIntent('purchase', -300_000, '2026-07-01')
+    fixed.financial!.chain_id = bill.group_id
+    const rows = [
+      income(610_000, '2026-07-01'),
+      { ...bill, voided_at: at('2026-07-02') },
+      fixed,
+      ...days(10),
+    ]
+    const pace = paceOf(rows, '2026-07-10', 0, undefined, bills)
+    expect(pace.paceCentavos).toBe(pace.leftCentavos)
+  })
+
+  it('paces money refunded from a bill, and only that', () => {
+    const refund = withIntent('merchant_refund', 100_000, '2026-07-05')
+    refund.financial!.origin_group_id = bill.group_id
+    // ₱6,100 in and ₱2,000 of bills leaves ₱4,100 for the month.
+    const rows = [income(610_000, '2026-07-01'), bill, refund]
+    const pace = paceOf(rows, '2026-07-10', 0, undefined, bills)
+    expect(pace.paceCentavos).toBe(Math.floor((410_000 * 21) / 31))
+  })
+
+  it('does not let a bill refund hide everyday spending', () => {
+    const refund = withIntent('merchant_refund', 300_000, '2026-07-05')
+    refund.financial!.origin_group_id = bill.group_id
+    const rows = [income(310_000, '2026-07-01'), bill, refund, expense(200_000, '2026-07-06')]
+    const pace = paceOf(rows, '2026-07-10', 0, undefined, bills)
+    expect(pace).toMatchObject({ usedCentavos: 200_000, leftCentavos: 110_000 })
+    expect(pace.paceCentavos).toBe(210_000)
   })
 })
 

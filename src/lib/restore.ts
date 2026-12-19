@@ -217,6 +217,10 @@ export interface RestoreTargets {
 }
 
 export interface RestorePlan {
+  conflicts?: string[]
+  exportedAt?: string | null
+  ambiguous?: { source: string; name: string; options: BundleEnvelope[] }[]
+
   obligations?: Obligation[]
   audit?: LedgerAudit[]
   rows: RestoreRow[]
@@ -234,7 +238,10 @@ export interface RestorePlan {
 }
 
 export const isBlocked = (plan: RestorePlan): boolean =>
-  plan.missingEnvelopes.length > 0 || plan.missingCategories.length > 0
+  !!plan.conflicts?.length ||
+  !!plan.ambiguous?.length ||
+  plan.missingEnvelopes.length > 0 ||
+  plan.missingCategories.length > 0
 
 const nameKey = (name: string): string => name.trim().toLocaleLowerCase()
 
@@ -255,16 +262,36 @@ const nameKey = (name: string): string => name.trim().toLocaleLowerCase()
  * produce a pair Postgres rejects — and it would be rejected inside the outbox,
  * after the UI had already said the restore worked.
  */
-export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): RestorePlan {
-  const localEnvelopeByName = new Map(targets.envelopes.map((e) => [nameKey(e.name), e]))
-  const localCategoryByPair = new Map<string, BundleCategory>()
-  const localEnvelopeById = new Map(targets.envelopes.map((e) => [e.id, e]))
-  for (const category of targets.categories) {
-    const envelope = localEnvelopeById.get(category.envelope_id)
-    if (!envelope) continue
-    localCategoryByPair.set(`${nameKey(envelope.name)}\u0000${nameKey(category.name)}`, category)
+export function planRestore(
+  bundle: ParsedBundle,
+  targets: RestoreTargets,
+  choices: Record<string, string> = {},
+): RestorePlan {
+  const ambiguous: NonNullable<RestorePlan['ambiguous']> = []
+  function resolve<T extends BundleEnvelope>(
+    source: BundleEnvelope,
+    candidates: readonly T[],
+  ): T | undefined {
+    const same = candidates.find((c) => c.id === source.id)
+    if (same) return same
+    const exact = candidates.filter((c) => c.name === source.name)
+    const options = exact.length
+      ? exact
+      : candidates.filter((c) => nameKey(c.name) === nameKey(source.name))
+    if (options.length <= 1) return options[0]
+    const selected = options.find((c) => c.id === choices[source.id])
+    if (!selected && !ambiguous.some((a) => a.source === source.id))
+      ambiguous.push({ source: source.id, name: source.name, options })
+    return selected
   }
-
+  const envelopeFor = (e: BundleEnvelope) => resolve(e, targets.envelopes)
+  const categoryFor = (c: BundleCategory, e?: BundleEnvelope) =>
+    e
+      ? resolve(
+          c,
+          targets.categories.filter((t) => t.envelope_id === e.id),
+        )
+      : undefined
   const bundleEnvelopeById = new Map(bundle.envelopes.map((e) => [e.id, e]))
   const bundleCategoryById = new Map(bundle.categories.map((c) => [c.id, c]))
 
@@ -293,9 +320,7 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
         // it is reported as a gap rather than guessed at.
         missingCategories.add(entry.category_id)
       } else {
-        const local = localCategoryByPair.get(
-          `${nameKey(bundleEnvelope.name)}\u0000${nameKey(bundleCategory.name)}`,
-        )
+        const local = categoryFor(bundleCategory, envelopeFor(bundleEnvelope))
         if (!local) missingCategories.add(`${bundleEnvelope.name} › ${bundleCategory.name}`)
         else {
           categoryId = local.id
@@ -306,7 +331,7 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
       const bundleEnvelope = bundleEnvelopeById.get(entry.envelope_id)
       if (!bundleEnvelope) missingEnvelopes.add(entry.envelope_id)
       else {
-        const local = localEnvelopeByName.get(nameKey(bundleEnvelope.name))
+        const local = envelopeFor(bundleEnvelope)
         if (!local) missingEnvelopes.add(bundleEnvelope.name)
         else envelopeId = local.id
       }
@@ -362,16 +387,9 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
         const schedule = { ...parseScheduleEvent(raw) }
         if (schedule.type === 'schedule') {
           const original = bundleEnvelopeById.get(schedule.envelope_id),
-            local = original ? localEnvelopeByName.get(nameKey(original.name)) : undefined
+            local = original ? envelopeFor(original) : undefined
           const originalCategory = bundle.categories.find((c) => c.id === schedule.category_id)
-          const category =
-            originalCategory && local
-              ? targets.categories.find(
-                  (c) =>
-                    c.envelope_id === local.id &&
-                    nameKey(c.name) === nameKey(originalCategory.name),
-                )
-              : undefined
+          const category = originalCategory ? categoryFor(originalCategory, local) : undefined
           if (!local) missingEnvelopes.add(original?.name ?? schedule.envelope_id)
           else schedule.envelope_id = local.id
           if (!category) missingCategories.add(originalCategory?.name ?? schedule.category_id)
@@ -385,7 +403,7 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
       const goals = event.details.goals.map((raw) => {
         const goal = { ...parseGoalEvent(raw) }
         const original = bundleEnvelopeById.get(goal.envelope_id)
-        const local = original ? localEnvelopeByName.get(nameKey(original.name)) : undefined
+        const local = original ? envelopeFor(original) : undefined
         if (!local) missingEnvelopes.add(original?.name ?? goal.envelope_id)
         else {
           goal.envelope_id = local.id
@@ -399,7 +417,7 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
     const budget = { ...parseBudgetEvent(event.details.budget) }
     if (budget.type !== 'assignment' && budget.envelope_id) {
       const original = bundleEnvelopeById.get(budget.envelope_id)
-      const local = original ? localEnvelopeByName.get(nameKey(original.name)) : undefined
+      const local = original ? envelopeFor(original) : undefined
       if (!local) missingEnvelopes.add(original?.name ?? budget.envelope_id)
       else {
         budget.envelope_id = local.id
@@ -417,6 +435,8 @@ export function planRestore(bundle: ParsedBundle, targets: RestoreTargets): Rest
     groupCount: groupIds.size,
     alreadyPresent,
     newCount: rows.length - alreadyPresent,
+    ambiguous,
+    exportedAt: bundle.exportedAt,
     missingEnvelopes: [...missingEnvelopes].sort(),
     missingCategories: [...missingCategories].sort(),
   }

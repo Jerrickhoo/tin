@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 /** Runs against disposable PostgreSQL; no live credentials or production writes. */
 export async function checkSchedulesSql(db) {
   let passed = 0
-  await db.exec('reset role')
+  await db.exec(
+    "reset role; select set_config('request.headers','{}',false); select set_config('request.jwt.claim.sub','',false)",
+  )
   const uid = randomUUID(),
     other = randomUUID(),
     env = randomUUID(),
@@ -385,6 +387,18 @@ export async function checkSchedulesSql(db) {
     "insert into public.recurring_templates(id,user_id,kind,category_id,amount_centavos,note,day_of_month,next_run_on,money_type) values($1,$2,'expense',$3,29900,'Legacy',1,$4,'online')",
     [template, uid, cat, due],
   )
+  // A client losing its financial push must not be able to skip the due date.
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [uid])
+  await db.exec('set role authenticated')
+  await assert.rejects(
+    db.query(
+      "update public.recurring_templates set next_run_on=next_run_on+interval '1 month' where id=$1",
+      [template],
+    ),
+    { code: 'PT409' },
+  )
+  passed++
+  await db.exec("reset role; select set_config('request.jwt.claim.sub','',false)")
   const legacyGroup = (
     await db.query(
       "select extensions.uuid_generate_v5('5f0be0b2-f0aa-4dcf-9f39-4f4a30e5f524',$1) id",
@@ -436,6 +450,46 @@ export async function checkSchedulesSql(db) {
   repost.rows[0].financial.chain_id = convertedGroup
   repost.rows[0].occurred_at = `${next}-01T04:00:00Z`
   await reject(repost)
+  // Multiple weekly renewals can share a month, but only the anchored dates are valid.
+  for (const cycle of ['weekly', 'quarterly', 'yearly']) {
+    const id = randomUUID()
+    const plan = {
+      ...definition,
+      id: randomUUID(),
+      schedule_id: id,
+      key: 'schedule:' + id,
+      kind: 'subscription',
+      cycle,
+      amounts: [1200],
+      fees: [0],
+      purchase_reviewed: false,
+    }
+    const bill = (date) => {
+      const period = cycle === 'weekly' ? date : date.slice(0, 7)
+      return base('occurrence', `due:${id}:${period}`, {
+        schedule_id: id,
+        definition_id: plan.id,
+        period,
+        due_on: date,
+        amount_centavos: 1200,
+        fee_centavos: 0,
+      })
+    }
+    await call(command([plan, bill(due)]))
+    if (cycle === 'weekly') await call(command([bill(month + '-08')]))
+    await reject(command([bill(cycle === 'weekly' ? month + '-09' : next + '-01')]))
+    await reject(
+      command([
+        {
+          ...plan,
+          id: randomUUID(),
+          previous_event_id: plan.id,
+          effective_month: next,
+          cycle: cycle === 'weekly' ? 'yearly' : 'weekly',
+        },
+      ]),
+    )
+  }
   // Account reset includes all schedule history and preserved converted templates.
   const resetTables = [
     'entries',

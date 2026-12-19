@@ -11,7 +11,10 @@ const m = vi.hoisted(() => ({
   opening: vi.fn(),
   counts: vi.fn(),
   pending: vi.fn(),
+  unowned: vi.fn(),
+  plan: vi.fn(),
 }))
+vi.mock('../../db/restore', () => ({ planRestoreFromBundle: m.plan, applyRestore: vi.fn() }))
 vi.mock('../../db/reset', () => ({ resetAccount: m.reset }))
 vi.mock('../../db/entries', () => ({
   fetchEnvelopes: async () => [],
@@ -21,6 +24,7 @@ vi.mock('../../db/entries', () => ({
 vi.mock('../../db/dexie', () => ({
   localRowCounts: m.counts,
   outboxCount: m.pending,
+  unownedRecordCount: m.unowned,
   stuckOutboxRow: async () => null,
   discardOutboxRow: vi.fn(),
 }))
@@ -58,6 +62,7 @@ beforeEach(() => {
   })
   m.opening.mockResolvedValue(false)
   m.pending.mockResolvedValue(2)
+  m.unowned.mockResolvedValue(0)
   m.counts.mockResolvedValue({
     entries: 8,
     envelopes: 3,
@@ -104,7 +109,9 @@ it('gates reset on the exact phrase, shows queue/counts/other-device guidance, a
   const erase = await expand()
   expect(screen.getByText(/2 repayment records and 7 audit events/)).toBeTruthy()
   expect(screen.getByText(/2 writes on this device/)).toBeTruthy()
-  expect(screen.getByText(/log out on your other devices before resetting/)).toBeTruthy()
+  expect(screen.getByText(/Offline devices can show the previous ledger/)).toBeTruthy()
+  expect(screen.getByText(/Unsent changes from that ledger are isolated/)).toBeTruthy()
+  expect(screen.getByText(/After reset, use Export recovery drafts/)).toBeTruthy()
   const field = screen.getByRole('textbox', { name: 'Type RESET to confirm' })
   for (const value of ['', 'reset', 'Reset', 'RESE', 'RESET!']) {
     fireEvent.change(field, { target: { value } })
@@ -159,4 +166,35 @@ it('keeps the Settings opening door available when Home has retired its offer', 
   fireEvent.click(screen.getByRole('button', { name: /Opening balances/ }))
   expect(screen.getByRole('dialog').textContent).toBe('Previously recorded')
   expect(m.reset).not.toHaveBeenCalled()
+})
+
+it('mentions older records that belong to no account', async () => {
+  m.unowned.mockResolvedValue(3)
+  open()
+  const notice = await screen.findByRole('region', { name: 'Older records on this device' })
+  expect(notice.textContent).toContain('3 older records are stored on this device')
+  expect(notice.textContent).toContain('not in your balances')
+})
+it('names a conflicting record without asking for new envelopes', async () => {
+  m.plan.mockResolvedValue({
+    rows: [],
+    voids: [],
+    groupCount: 0,
+    alreadyPresent: 0,
+    newCount: 0,
+    missingEnvelopes: [],
+    missingCategories: [],
+    conflicts: ['Entry lunch'],
+    exportedAt: '2026-12-01T00:00:00Z',
+  })
+  open()
+  const backup = { app: 'tin', format_version: 1, entries: [] }
+  const file = new File([JSON.stringify(backup)], 'backup.json')
+  file.text = async () => JSON.stringify(backup)
+  fireEvent.change(screen.getByLabelText('Choose a JSON backup'), { target: { files: [file] } })
+  expect(await screen.findByText(/Conflict · Entry lunch/)).toBeTruthy()
+  expect(screen.queryByText('Nowhere to put some of this')).toBeNull()
+  expect(
+    (screen.getByRole('button', { name: 'Nothing new to restore' }) as HTMLButtonElement).disabled,
+  ).toBe(true)
 })

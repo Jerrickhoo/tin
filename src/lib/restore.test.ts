@@ -280,3 +280,39 @@ describe('planRestore', () => {
     expect(isBlocked(plan)).toBe(false)
   })
 })
+
+it('resolves exact names before normalized names and blocks ambiguous alternatives', () => {
+  const file = bundle([entry({ category_id: null })])
+  const options = [
+    { id: 'a', name: 'Needs' },
+    { id: 'b', name: 'needs' },
+  ]
+  for (const envelopes of [options, [...options].reverse()]) {
+    expect(planRestore(file, { ...TARGETS, envelopes }).rows[0].envelope_id).toBe('a')
+    const ambiguous = { ...file, envelopes: [{ id: 'old-needs', name: 'NEEDS' }] }
+    expect(isBlocked(planRestore(ambiguous, { ...TARGETS, envelopes }))).toBe(true)
+    expect(
+      planRestore(ambiguous, { ...TARGETS, envelopes }, { 'old-needs': 'b' }).rows[0].envelope_id,
+    ).toBe('b')
+  }
+})
+
+it.each([1, 2, 3, 4, 5])('reads version %i, and a version with nothing but a debt', (version) => {
+  const debt = {
+    id: 'debt',
+    type: 'payable_principal',
+    origin_group_id: null,
+    amount_centavos: 80000,
+    person: 'Ana',
+    note: null,
+    due_on: '2026-12-31',
+    recorded_at: '2026-12-01T00:00:00.000Z',
+    effective_at: null,
+    voided_at: null,
+  }
+  const read = parseBundle(
+    JSON.stringify({ app: 'tin', format_version: version, entries: [], obligations: [debt] }),
+  )
+  expect(read.entries).toEqual([])
+  expect(read.obligations).toEqual([debt])
+})

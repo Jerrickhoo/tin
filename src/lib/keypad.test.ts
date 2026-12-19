@@ -10,6 +10,17 @@ function type(keys: string): string {
 }
 
 describe('applyKeypadKey', () => {
+  it('subtracts at the caret and preserves decimals across operators', () => {
+    expect(type('500-120')).toBe('500-120')
+    expect(type('20.15-.05+03')).toBe('20.15-0.05+3')
+    expect(type('1--2')).toBe('1-2')
+    expect(type('-')).toBe('')
+    expect(applyKeypadKeyAt('500120', '-', 3)).toEqual({ value: '500-120', caret: 4 })
+    expect(applyKeypadKeyAt('500+120', '-', 3, 4)).toEqual({ value: '500-120', caret: 4 })
+    expect(applyKeypadKey('500-1', 'back')).toBe('500-')
+    expect(applyKeypadKey('500-', 'back')).toBe('500')
+  })
+
   it('appends digits', () => {
     expect(type('123')).toBe('123')
   })
@@ -236,5 +247,17 @@ describe('KEYPAD_ROWS', () => {
 
   it('leaves + out of the grid — three columns is what makes the pad thumb-shaped', () => {
     expect(KEYPAD_ROWS.flat()).not.toContain('+')
+  })
+})
+
+// A pasted amount can arrive broken while the pad is the only way to edit it.
+describe('a malformed amount already in the field', () => {
+  it.each(['100*2', '45/3', '1,50', '125.009'])('can be cleared from %s with backspace', (text) => {
+    let value = text
+    for (let i = 0; i < text.length; i++) value = applyKeypadKey(value, 'back')
+    expect(value).toBe('')
+  })
+  it('still refuses keys that do not repair it', () => {
+    expect(applyKeypadKey('100*2', '5')).toBe('100*2')
   })
 })

@@ -27,6 +27,7 @@ import { TIN_IMPORT_NAMESPACE, uuidv5 } from './uuidv5'
 export interface StatementRow {
   /** UTC instant the transaction posted (ISO 8601). */
   postedAt: string
+  dateOnly?: boolean
   /** Positive magnitude in centavos — direction carries the sign, never this. */
   amountCentavos: number
   /** money out of the wallet | money in */
@@ -43,6 +44,11 @@ export interface StatementRow {
 
 /** A StatementRow plus everything the review table needs to decide its fate. */
 export interface DraftEntry {
+  meaning?: 'ordinary' | 'transfer' | 'refund' | 'principal' | 'settlement' | 'skip'
+  envelopeId?: string
+  originId?: string
+  links?: { id: string; label: string; kind: 'refund' | 'settlement' }[]
+
   /** Stable across re-imports — the dedupe identity. */
   sourceKey: string
   row: StatementRow
@@ -149,6 +155,12 @@ export function findPossibleDuplicates(
   const wantKind = kindForDirection(row.direction)
   return groups.filter((g) => {
     if (g.voided) return false
+    if (g.kind === 'transfer')
+      return (
+        g.legs.some(
+          (l) => l.amount_centavos === row.amountCentavos * (row.direction === 'credit' ? 1 : -1),
+        ) && Math.abs(Date.parse(g.occurredAt) - at) <= DUPLICATE_WINDOW_MS
+      )
     if (g.kind !== wantKind) return false
     if (Math.abs(g.totalCentavos) !== row.amountCentavos) return false
     const delta = Math.abs(new Date(g.occurredAt).getTime() - at)
@@ -201,8 +213,12 @@ export function buildDrafts(params: {
 
 /** A draft is writable only if it's included, and expenses need a category. */
 export function isCommittable(draft: DraftEntry): boolean {
-  if (!draft.include) return false
+  if (!draft.include || draft.meaning === 'skip') return false
   if (draft.status.kind === 'already-imported') return false
+  if (draft.meaning && draft.meaning !== 'ordinary')
+    return (
+      !!draft.envelopeId && (!['refund', 'settlement'].includes(draft.meaning) || !!draft.originId)
+    )
   return draft.row.direction === 'credit' || draft.categoryId !== null
 }
 
@@ -221,7 +237,11 @@ export function countDrafts(drafts: readonly DraftEntry[]): DraftCounts {
     alreadyImported: drafts.filter((d) => d.status.kind === 'already-imported').length,
     possibleDuplicates: drafts.filter((d) => d.status.kind === 'possible-duplicate').length,
     needsCategory: drafts.filter(
-      (d) => d.include && d.row.direction === 'debit' && d.categoryId === null,
+      (d) =>
+        d.include &&
+        (!d.meaning || d.meaning === 'ordinary') &&
+        d.row.direction === 'debit' &&
+        d.categoryId === null,
     ).length,
   }
 }

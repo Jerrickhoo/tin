@@ -26,6 +26,7 @@ async function main() {
     'obligations',
     'ledger_operations',
     'ledger_audit',
+    'ledger_generations',
   ]
   const hash = (text) => createHash('sha256').update(text).digest('hex')
   const canonical = (value) =>
@@ -53,11 +54,13 @@ async function main() {
     projectRef: ref,
   })
   const order = (table) =>
-    ['streak_saves', 'checkin_days'].includes(table)
-      ? 'user_id,day_key'
-      : table === 'ledger_groups' || table === 'obligations'
-        ? 'id,user_id'
-        : 'id'
+    table === 'ledger_generations'
+      ? 'user_id'
+      : ['streak_saves', 'checkin_days'].includes(table)
+        ? 'user_id,day_key'
+        : table === 'ledger_groups' || table === 'obligations'
+          ? 'id,user_id'
+          : 'id'
   const dataExpression = `jsonb_build_object(${tables.map((t) => `'${t}',(select coalesce(jsonb_agg(to_jsonb(t) order by ${order(t)}),'[]'::jsonb) from public.${t} t)`).join(',')})`
   const sql = `begin read only;set local time zone 'UTC';select jsonb_build_object(
  'data',${dataExpression},
@@ -65,11 +68,11 @@ async function main() {
  'history',(select jsonb_agg(version order by version) from supabase_migrations.schema_migrations),
  'legacy_money_type',(select count(*)=2 from pg_constraint where (conrelid='public.entries'::regclass and conname='entries_money_type_check') or (conrelid='public.recurring_templates'::regclass and conname='recurring_templates_money_type_check')),
  'legacy_reset',to_regprocedure('public.reset_account_before_financial()') is not null and has_function_privilege('authenticated','public.reset_account()','execute'),
- 'capabilities',jsonb_build_array(public.financial_capabilities(),public.budget_capabilities(),public.goals_capabilities(),public.schedules_capabilities()),
+ 'capabilities',jsonb_build_array(public.financial_capabilities(),public.budget_capabilities(),public.goals_capabilities(),public.schedules_capabilities(),public.subscription_cycles_capabilities(),public.ledger_generation_capabilities(),public.correction_capabilities()),
  'permissions',(select bool_and(not has_function_privilege('anon',p.oid,'execute')) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and (p.proname like '%capabilities' or p.proname in ('apply_financial_operation','reset_account'))),
  'invoker_validator',(select not p.prosecdef from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='validate_financial_ledger'),
  'rls_enabled',(select bool_and(c.relrowsecurity) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r'),
- 'private_helpers',(select bool_and(not has_function_privilege('authenticated',p.oid,'execute') and not has_function_privilege('anon',p.oid,'execute')) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('reset_account_before_financial','apply_financial_operation_before_budget','apply_financial_operation_before_goals','apply_financial_operation_before_schedules','validate_budget_history','validate_goal_history','validate_schedule_history','schedule_events'))
+ 'private_helpers',(select bool_and(not has_function_privilege('authenticated',p.oid,'execute') and not has_function_privilege('anon',p.oid,'execute')) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('reset_account_before_generation','apply_financial_operation_before_generation','require_ledger_generation','reset_account_before_financial','apply_financial_operation_before_budget','apply_financial_operation_before_goals','apply_financial_operation_before_schedules','validate_budget_history','validate_goal_history','validate_schedule_history','schedule_events'))
 ) snapshot;commit;`
   phase = 'read-only daily snapshot and installed-schema checks'
   await writeFile(join(workdir, 'inventory.sql'), sql)
@@ -83,11 +86,11 @@ async function main() {
   assert.deepEqual(snapshot.tables, [...tables].sort(), 'All public tables must be backed up')
   // 005/006 were installed manually before registered releases. Inspect their effects;
   // never reapply or manufacture history registration to make this check green.
-  for (const i of [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14])
+  for (const i of [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
     assert.ok(snapshot.history.includes(String(i).padStart(3, '0')), `Missing migration ${i}`)
   assert.equal(snapshot.legacy_money_type, true)
   assert.equal(snapshot.legacy_reset, true)
-  assert.deepEqual(snapshot.capabilities, [1, 1, 1, 1])
+  assert.deepEqual(snapshot.capabilities, [1, 1, 1, 1, 1, 1, 1])
   assert.equal(snapshot.permissions, true)
   assert.equal(snapshot.private_helpers, true)
   // The original financial validator is read-only SECURITY INVOKER; RLS still

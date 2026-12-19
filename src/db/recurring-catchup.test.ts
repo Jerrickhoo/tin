@@ -13,6 +13,14 @@ const templatesTable: { rows: Record<string, unknown>[]; updateFails: boolean } 
   updateFails: false,
 }
 
+vi.mock('./sync', () => ({
+  // A finished sync leaves nothing waiting to be sent.
+  syncNow: async () => {
+    const { localDb } = await import('./dexie')
+    await (await localDb()).outbox.clear()
+  },
+  isOffline: () => false,
+}))
 vi.mock('./supabase', () => {
   const builder = () => {
     const chain: Record<string, unknown> = {}
@@ -20,10 +28,12 @@ vi.mock('./supabase', () => {
     Object.assign(chain, {
       select: self,
       order: () => Promise.resolve({ data: templatesTable.rows, error: null }),
-      eq: () =>
-        Promise.resolve({
-          error: templatesTable.updateFails ? { message: 'cursor write failed' } : null,
-        }),
+      eq: (key: string) =>
+        key === 'id'
+          ? chain
+          : Promise.resolve({
+              error: templatesTable.updateFails ? { message: 'cursor write failed' } : null,
+            }),
       update: self,
     })
     return chain

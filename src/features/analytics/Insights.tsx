@@ -110,12 +110,7 @@ export function Insights() {
               </Link>
             </p>
           )}
-          {!future && rows.length === 0 && (
-            <p role="status">
-              No actual entries this month. Zero recorded activity does not prove there was no
-              spending.
-            </p>
-          )}
+          {!future && rows.length === 0 && <p role="status">No entries recorded for this month.</p>}
           <section className="ledger-section space-y-3" aria-labelledby="spending-title">
             <h2 id="spending-title" className="font-semibold">
               Spending & returns
@@ -145,7 +140,7 @@ export function Insights() {
               ))}
             </div>
             <dl className="space-y-2">
-              <Money label="Returns" value={summary.returnedCentavos} />
+              <Money label="Refunds & reimbursements" value={summary.returnedCentavos} />
               {(future || !previous) && (
                 <Money label="Net spending" value={summary.netSpendingCentavos} />
               )}
@@ -278,7 +273,10 @@ export function Insights() {
             ) : (
               <details className="report-details">
                 <summary className="text-sm text-ink-soft">Monthly amounts</summary>
-                <p>Gross / returned / net. Zero means no recorded activity.</p>
+                <p>
+                  Gross / returned / net. Net spending can be zero when refunds and reimbursements
+                  equal purchases.
+                </p>
                 <ul>
                   {trend.map((point) => (
                     <li key={point.month} className="border-t border-line">

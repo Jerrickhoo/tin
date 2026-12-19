@@ -1,5 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation } from 'react-router'
+import { localDb } from '../../db/dexie'
+import { Subscriptions, PlanPreferences, ServiceIcon } from './Subscriptions'
+import {
+  defaultSubscriptionPreference,
+  readReminderPreferences,
+  writeReminderPreferences,
+  type SubscriptionPreference,
+} from '../../lib/reminders'
+import { isOutstanding, planPrice, costLabel, shortDate } from '../../lib/subscriptions'
 import { useLedger, useToast } from '../../app-context'
 import { BottomSheet } from '../../components/BottomSheet'
 import { MoneyTypePicker } from '../../components/MoneyTypePicker'
@@ -16,20 +25,25 @@ import {
 } from '../../db/schedules'
 import { prepareLegacyConversion } from '../../db/recurring'
 import { getSyncSnapshot, subscribeSync } from '../../db/sync'
-import { manilaDayKey, manilaMonthKey, nextMonthKey, fromManilaInput } from '../../lib/dates'
+import {
+  manilaDayKey,
+  manilaMonthKey,
+  nextMonthKey,
+  shiftDayKey,
+  fromManilaInput,
+} from '../../lib/dates'
 import { errorMessage } from '../../lib/errors'
 import { sumCentavos, intentOf } from '../../lib/financial'
 import type { FinancialOperation } from '../../lib/financial-operation'
 import { formatPHP, parseAmountToCentavos } from '../../lib/money'
 import { getMoneyTypeLabel, type MoneyType } from '../../lib/money-type'
 import { useReportingClock } from '../../lib/reporting-clock'
-import {
-  subscriptionAffordability,
-  projectAllocationOccurrences,
-} from '../../lib/schedule-operations'
+import { scheduleFunds, projectAllocationOccurrences } from '../../lib/schedule-operations'
 import {
   projectSchedules,
   occurrenceFor,
+  billingCycles,
+  type BillingCycle,
   scheduleHeads,
   scheduleEvents,
   parseScheduleEvent,
@@ -47,6 +61,7 @@ const field =
 const button =
   'min-h-11 rounded-xl border border-line px-3 py-2 text-sm font-semibold disabled:opacity-50'
 type Snapshot = Awaited<ReturnType<typeof readBudgetSnapshot>> & {
+  owner: string
   categories: Category[]
   asOf: Date
 }
@@ -56,10 +71,20 @@ type Review = {
   events?: ScheduleEvent[]
   operation?: FinancialOperation
   voidGroup?: string
+  pref?: SubscriptionPreference
 }
-const isOutstanding = (item: DueItem) => !['paid', 'canceled', 'skipped'].includes(item.status)
+
 export function Upcoming() {
-  const { hash } = useLocation()
+  const { hash, search, key } = useLocation()
+  const dashboard = new URLSearchParams(search).get('view') === 'subscriptions'
+  const [selected, setSelected] = useState<string | null>(null)
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const linked = hash.startsWith('#due:') && dismissed !== key ? hash.slice(1) : null
+  const shown = selected ?? linked?.split(':')[1]
+  function closeService() {
+    setSelected(null)
+    setDismissed(key)
+  }
   const { version, bump } = useLedger(),
     toast = useToast(),
     clock = useReportingClock()
@@ -74,19 +99,30 @@ export function Upcoming() {
     [legacy, setLegacy] = useState(false),
     [adding, setAdding] = useState(false),
     [sync, setSync] = useState(getSyncSnapshot)
+  const [expiredAt, setExpiredAt] = useState(0)
+  useEffect(() => {
+    if (!sync.lastSyncedAt) return
+    const cutoff = sync.lastSyncedAt + 120001
+    const timer = setTimeout(() => setExpiredAt(cutoff), Math.max(0, cutoff - Date.now()))
+    return () => clearTimeout(timer)
+  }, [sync.lastSyncedAt])
   useEffect(() => subscribeSync(() => setSync(getSyncSnapshot())), [])
   useEffect(() => {
-    if (!data || !hash.startsWith('#due:')) return
+    if (!data || !hash.startsWith('#due:') || dismissed === key) return
     const target = document.getElementById(hash.slice(1))
     if (target instanceof HTMLDetailsElement) target.open = true
     target?.scrollIntoView?.({ block: 'start' })
-  }, [hash, data])
+  }, [hash, data, dismissed, key])
   useEffect(() => {
     let active = true
-    void Promise.all([readBudgetSnapshot(), fetchCategories()])
-      .then(([snapshot, categories]) => {
+    void Promise.all([
+      readBudgetSnapshot(),
+      fetchCategories(),
+      localDb().then((db) => db.meta.get('owner')),
+    ])
+      .then(([snapshot, categories, owner]) => {
         if (active) {
-          setData({ ...snapshot, categories, asOf: new Date() })
+          setData({ ...snapshot, owner: owner!.value, categories, asOf: new Date() })
           setError(null)
         }
       })
@@ -105,18 +141,27 @@ export function Upcoming() {
     }
   }
   async function save() {
-    if (!review || busy) return
+    if (!review || busy || !data) return
     setBusy(true)
     try {
       if (review.operation) await commitFinancial(review.operation)
       else if (review.voidGroup)
         await changeFinancialStatus(review.voidGroup, 'void', 'Voided from Upcoming')
       else await saveScheduleEvents(review.events!)
+      const plan = review.events?.[0]
+      let saved = true
+      if (plan?.type === 'schedule' && review.pref) {
+        const prefs = readReminderPreferences(data.owner)
+        prefs.subscriptions[plan.schedule_id] = review.pref
+        saved = writeReminderPreferences(data.owner, prefs)
+      }
+      if (shown) closeService()
       setReview(null)
       setPayment(null)
       setEditing(null)
       bump()
-      toast.show('Upcoming activity saved')
+      if (saved) toast.show('Upcoming activity saved')
+      else toast.show('Schedule saved. Device preferences could not be saved.', 'error')
     } catch (e) {
       toast.show(errorMessage(e, 'save scheduled activity'), 'error')
     } finally {
@@ -139,35 +184,21 @@ export function Upcoming() {
       </p>
     )
   const now = new Date(Math.max(clock.getTime(), data.asOf.getTime(), sync.lastSyncedAt ?? 0))
-  const linkedMonth = hash.startsWith('#due:') ? hash.split(':').at(-1) : null
-  const through =
-    validMonth(linkedMonth) && linkedMonth > nextMonthKey(manilaMonthKey(now))
-      ? linkedMonth
-      : nextMonthKey(manilaMonthKey(now))
+  const linkedMonth = hash.startsWith('#due:') ? hash.split(':').at(-1)?.slice(0, 7) : null
+  const through = [
+    nextMonthKey(manilaMonthKey(now)),
+    shiftDayKey(manilaDayKey(now), 30).slice(0, 7),
+    validMonth(linkedMonth) ? linkedMonth : '',
+  ]
+    .sort()
+    .at(-1)!
   const heads = scheduleHeads(data.audit),
     definitions = [...heads.values()]
       .filter((e): e is ScheduleDefinition => e.type === 'schedule')
       .sort((a, b) => a.name.localeCompare(b.name) || a.schedule_id.localeCompare(b.schedule_id))
-  let items = projectSchedules(data.rows, data.audit, now, through)
-  // A new subscription can start beyond the normal two-month window.
-  // Extend only to the first unsaved bill if nothing nearer is still due.
-  if (!items.some((i) => isOutstanding(i) && i.occurrence.due_on.slice(0, 7) <= through)) {
-    let first: string | undefined
-    for (const d of definitions) {
-      if (d.kind !== 'subscription' || d.state !== 'active') continue
-      const start = d.cutover_on && d.cutover_on > d.start_on ? d.cutover_on : d.start_on
-      let month = [nextMonthKey(through), d.effective_month, start.slice(0, 7)].sort().at(-1)!
-      while (validMonth(month) && (!first || month < first)) {
-        const bill = occurrenceFor(d, month)
-        if (bill.due_on >= start && !heads.has(bill.key)) {
-          first = month
-          break
-        }
-        month = nextMonthKey(month)
-      }
-    }
-    if (first) items = projectSchedules(data.rows, data.audit, now, first)
-  }
+  const items = projectSchedules(data.rows, data.audit, now, through, true)
+  const funds = scheduleFunds(data.rows, data.audit, now)
+  const preferences = readReminderPreferences(data.owner)
   const nextDue = items.find(isOutstanding)
   const allocations = projectAllocationOccurrences(data.rows, data.audit, now)
   const payments = scheduleEvents(data.audit).filter((e) => e.type === 'payment')
@@ -177,22 +208,22 @@ export function Upcoming() {
     sync.syncing ||
     !!sync.lastError ||
     !sync.lastSyncedAt ||
-    now.getTime() - sync.lastSyncedAt > 120000
+    Math.max(expiredAt, now.getTime()) - sync.lastSyncedAt > 120000
   function changeState(d: ScheduleDefinition, state: ScheduleDefinition['state']) {
     const event = {
       ...d,
       ...scheduleBase(d.key, d.id),
       state,
-      effective_month: nextMonthKey(manilaMonthKey(now)),
+      effective_month: [d.effective_month, nextMonthKey(manilaMonthKey(now))].sort().at(-1)!,
     }
     setReview({
       title:
         state === 'canceled'
-          ? 'Cancel all unpaid items?'
+          ? 'Cancel tracking?'
           : `${state === 'paused' ? 'Pause' : 'Resume'} schedule?`,
       description:
         state === 'canceled'
-          ? 'This explicitly cancels every unpaid item, including overdue and partial items, and releases their remaining reservations. Recorded payments stay in History.'
+          ? 'Cancel with the provider separately to stop charges. Tin will cancel all unpaid items, including overdue and partial bills, and release their reservations. Recorded payments stay in History.'
           : `This applies from ${event.effective_month}. Existing due items and reservations stay available for review.`,
       events: [event],
     })
@@ -200,314 +231,453 @@ export function Upcoming() {
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-5 py-8 md:px-8">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-display text-[1rem]">Upcoming</h1>
+        <h1 className="font-display text-[1rem]">{dashboard ? 'Subscriptions' : 'Upcoming'}</h1>
         <Link className="py-3 text-sm text-accent" to="/calendar">
           Calendar
         </Link>
       </div>
-      {nextDue && (
-        <Link
-          className="block space-y-2 border-y border-line py-4"
-          to={'#' + nextDue.occurrence.key}
-        >
-          <span className="flex flex-wrap justify-between gap-x-2 text-sm text-ink-soft">
-            <span>{dueLabel(nextDue.occurrence.due_on, now)}</span>
-            <span>{nextDue.occurrence.due_on}</span>
-          </span>
-          <strong className="block break-words text-lg">{nextDue.definition.name}</strong>
-          <span className="flex flex-wrap items-center justify-between gap-2 text-accent">
-            <span className="text-3xl font-semibold tabular-nums">
-              {formatPHP(nextDue.remaining)}
+      {dashboard ? (
+        <Subscriptions
+          plans={definitions}
+          items={items}
+          now={now}
+          rows={data.rows}
+          audit={data.audit}
+          preferences={preferences.subscriptions}
+          stale={stale}
+          onOpen={setSelected}
+          onAdd={() => setEditing('subscription')}
+        />
+      ) : (
+        <>
+          <Link
+            className="card card-interactive flex items-center justify-between gap-2 p-4"
+            to="/recurring?view=subscriptions"
+          >
+            <span>
+              <strong className="block">Subscriptions</strong>
+              <span className="text-sm text-ink-soft">
+                {
+                  definitions.filter((d) => d.kind === 'subscription' && d.state === 'active')
+                    .length
+                }{' '}
+                active · Review costs and renewals
+              </span>
             </span>
-            <span className="text-sm">Review ›</span>
-          </span>
-        </Link>
-      )}
-      <div className="space-y-2">
-        <button
-          className="min-h-12 w-full bg-accent text-sm font-semibold text-on-accent"
-          aria-expanded={adding}
-          onClick={() => setAdding(!adding)}
-        >
-          Add a bill
-        </button>
-        {adding && (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              className={button}
-              onClick={() => {
-                setAdding(false)
-                setEditing('subscription')
-              }}
+            <span className="text-xl text-accent" aria-hidden>
+              ›
+            </span>
+          </Link>
+          {nextDue && (
+            <Link
+              className="block space-y-2 border-y border-line py-4"
+              to={'#' + nextDue.occurrence.key}
             >
-              New subscription
-            </button>
+              <span className="flex flex-wrap justify-between gap-x-2 text-sm text-ink-soft">
+                <span>{dueLabel(nextDue.occurrence.due_on, now)}</span>
+                <span>{nextDue.occurrence.due_on}</span>
+              </span>
+              <strong className="block break-words text-lg">{nextDue.definition.name}</strong>
+              <span className="flex flex-wrap items-center justify-between gap-2 text-accent">
+                <span className="text-3xl font-semibold tabular-nums">
+                  {formatPHP(nextDue.remaining)}
+                </span>
+                <span className="text-sm">Review ›</span>
+              </span>
+            </Link>
+          )}
+          <div className="space-y-2">
             <button
-              className={button}
-              onClick={() => {
-                setAdding(false)
-                setEditing('installment')
-              }}
+              className="min-h-12 w-full bg-accent text-sm font-semibold text-on-accent"
+              aria-expanded={adding}
+              onClick={() => setAdding(!adding)}
             >
-              New installment plan
+              Add a bill
             </button>
-          </div>
-        )}
-      </div>
-      {stale && definitions.length > 0 && (
-        <p role="status" className="text-sm text-ink-soft">
-          {sync.online
-            ? 'A fresh sync is needed to check affordability.'
-            : 'Offline. Sync to check affordability.'}
-        </p>
-      )}
-      {definitions.map((d) => {
-        const due = items.filter((i) => i.definition.schedule_id === d.schedule_id),
-          open = due.filter(isOutstanding),
-          remaining = sumCentavos((d.kind === 'installment' ? due : open).map((i) => i.remaining)),
-          paid = due.filter((i) => i.status === 'paid').length,
-          partial = due.filter((i) => i.status === 'partial').length
-        return (
-          <section className="card min-w-0 space-y-3 p-4" key={d.schedule_id} aria-label={d.name}>
-            <h2 className="break-words font-semibold">{d.name}</h2>
-            <p className="text-sm text-ink-soft">
-              {d.kind === 'subscription'
-                ? 'Subscription'
-                : `Installments paid ${paid}/${d.amounts.length} · partial ${partial} · remaining obligation ${formatPHP(remaining)}`}{' '}
-              · {d.kind === 'installment' && remaining === 0 ? 'complete' : d.state}
-            </p>
-            {d.kind === 'installment' && (
-              <p className="text-sm text-ink-soft">
-                Payment-time expenses. Creating this plan recorded no purchase or cash movement.
-                Entered fees: {formatPHP(sumCentavos(d.fees))}.
-              </p>
-            )}
-            {d.state !== 'canceled' && !(d.kind === 'installment' && remaining === 0) && (
-              <div className="flex flex-wrap gap-2">
-                <button className={button} onClick={() => setEditing(d)}>
-                  Edit future terms
+            {adding && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  className={button}
+                  onClick={() => {
+                    setAdding(false)
+                    setEditing('subscription')
+                  }}
+                >
+                  New subscription
                 </button>
-                {d.kind === 'subscription' && (
-                  <>
-                    <button
-                      className={button}
-                      onClick={() => changeState(d, d.state === 'paused' ? 'active' : 'paused')}
-                    >
-                      {d.state === 'paused' ? 'Resume' : 'Pause'}
-                    </button>
-                    <button className={button} onClick={() => changeState(d, 'canceled')}>
-                      Cancel unpaid items
-                    </button>
-                  </>
-                )}
-                {d.kind === 'installment' && open.length > 0 && (
-                  <button className={button} onClick={() => setPayment(open)}>
-                    Review early payoff
+                <button
+                  className={button}
+                  onClick={() => {
+                    setAdding(false)
+                    setEditing('installment')
+                  }}
+                >
+                  New installment plan
+                </button>
+              </div>
+            )}
+          </div>
+          {stale && definitions.length > 0 && (
+            <p role="status" className="text-sm text-ink-soft">
+              {sync.online
+                ? 'A fresh sync is needed to check affordability.'
+                : 'Offline. Sync to check affordability.'}
+            </p>
+          )}
+        </>
+      )}
+      {definitions
+        .filter((d) => (d.kind === 'subscription' ? d.schedule_id === shown : !dashboard))
+        .map((d) => {
+          const due = items.filter((i) => i.definition.schedule_id === d.schedule_id),
+            open = due.filter(isOutstanding),
+            remaining = sumCentavos(
+              (d.kind === 'installment' ? due : open).map((i) => i.remaining),
+            ),
+            paid = due.filter((i) => i.status === 'paid').length,
+            partial = due.filter((i) => i.status === 'partial').length
+          const service = d.kind === 'subscription'
+          const pref = preferences.subscriptions[d.schedule_id] ?? defaultSubscriptionPreference
+          const focus = linked ?? open[0]?.occurrence.key
+          const content = (
+            <section
+              className={service ? 'min-w-0 space-y-3' : 'card min-w-0 space-y-3 p-4'}
+              key={d.schedule_id}
+              aria-label={d.name}
+            >
+              <div className="flex items-center gap-3">
+                {service && <ServiceIcon pref={pref} name={d.name} />}
+                <h2 className="min-w-0 flex-1 break-words font-semibold">{d.name}</h2>
+                {service && (
+                  <button
+                    className="size-11 text-xl"
+                    aria-label="Close subscription"
+                    onClick={closeService}
+                  >
+                    ×
                   </button>
                 )}
               </div>
-            )}
-            {due.map((item) => {
-              const a = subscriptionAffordability(item, data.rows, data.audit, now, stale),
-                actionable = isOutstanding(item)
-              return (
-                <details
-                  className="scroll-mt-16 rounded-xl border border-line p-3"
-                  key={item.occurrence.key}
-                  id={item.occurrence.key}
-                  open={undefined}
-                >
-                  <summary className="min-h-11 cursor-pointer break-words py-2 text-sm">
-                    {item.occurrence.due_on} · {dueLabel(item.occurrence.due_on, now)} ·{' '}
-                    {formatPHP(item.remaining)} remaining · {item.status}
-                    {item.reminder ? ' · reminder' : ''}
-                  </summary>
-                  <div className="mt-3 space-y-3 text-sm">
-                    <p>
-                      Principal {formatPHP(item.occurrence.amount_centavos)} · entered fees{' '}
-                      {formatPHP(item.occurrence.fee_centavos)} · paid {formatPHP(item.paid)} ·
-                      reserved {formatPHP(item.reserved)}
+              {service && (
+                <div className="space-y-1 text-sm text-ink-soft">
+                  <p className="text-lg font-semibold text-ink">
+                    {formatPHP(planPrice(d))} · {d.cycle ?? 'monthly'} · {d.state}
+                  </p>
+                  <p>Estimated {costLabel(d)}</p>
+                  <p>
+                    {getMoneyTypeLabel(d.money_type)} ·{' '}
+                    {data.categories.find((c) => c.id === d.category_id)?.name ??
+                      'Archived category'}
+                  </p>
+                  <p>
+                    In-app reminder · {preferences.enabled ? pref.timing : 'Disabled in Settings'}
+                  </p>
+                  <p className="text-ink">
+                    Total paid {formatPHP(sumCentavos(due.map((i) => i.paid)))}
+                  </p>
+                  {open[0] && (
+                    <p className="font-semibold text-accent">
+                      Next unpaid · {shortDate(open[0].occurrence.due_on)} ·{' '}
+                      {dueLabel(open[0].occurrence.due_on, now)}
                     </p>
-                    {actionable && (
-                      <>
+                  )}
+                </div>
+              )}
+              {!service && (
+                <>
+                  <p className="text-sm text-ink-soft">
+                    Installments paid {paid}/{d.amounts.length} · partial {partial} · remaining
+                    obligation {formatPHP(remaining)} · {remaining === 0 ? 'complete' : d.state}
+                  </p>
+                  <p className="text-sm text-ink-soft">
+                    Payment-time expenses. Creating this plan recorded no purchase or cash movement.
+                    Entered fees {formatPHP(sumCentavos(d.fees))}.
+                  </p>
+                </>
+              )}
+              {service && open[0] && (
+                <button
+                  className={`${button} w-full bg-accent text-on-accent`}
+                  aria-label="Confirm payment"
+                  onClick={() => setPayment([open[0]])}
+                >
+                  Confirm payment · {formatPHP(open[0].remaining)}
+                </button>
+              )}
+              {d.state !== 'canceled' && !(d.kind === 'installment' && remaining === 0) && (
+                <div className="flex flex-wrap gap-2">
+                  <button className={button} onClick={() => setEditing(d)}>
+                    Edit future terms
+                  </button>
+                  {d.kind === 'subscription' && (
+                    <>
+                      <button
+                        className={button}
+                        onClick={() => changeState(d, d.state === 'paused' ? 'active' : 'paused')}
+                      >
+                        {d.state === 'paused' ? 'Resume' : 'Pause'}
+                      </button>
+                      <button className={button} onClick={() => changeState(d, 'canceled')}>
+                        Cancel tracking
+                      </button>
+                    </>
+                  )}
+                  {d.kind === 'installment' && open.length > 0 && (
+                    <button className={button} onClick={() => setPayment(open)}>
+                      Review early payoff
+                    </button>
+                  )}
+                </div>
+              )}
+              {service && <h3 className="font-semibold">Renewals & payment history</h3>}
+              {(service ? [...open, ...due.filter((i) => !isOutstanding(i)).reverse()] : due).map(
+                (item) => {
+                  const a = isOutstanding(item) ? funds.check(item, stale) : null
+                  return (
+                    <details
+                      className="scroll-mt-16 rounded-xl border border-line p-3"
+                      key={item.occurrence.key}
+                      id={item.occurrence.key}
+                      open={service ? item.occurrence.key === focus : undefined}
+                    >
+                      <summary className="min-h-11 cursor-pointer break-words py-2 text-sm">
+                        {item.occurrence.due_on} · {formatPHP(a ? item.remaining : item.paid)} ·{' '}
+                        {item.status}
+                        {!service && a && ' · ' + dueLabel(item.occurrence.due_on, now)}
+                        {!service && item.reminder ? ' · reminder' : ''}
+                      </summary>
+                      <div className="mt-3 space-y-3 text-sm">
                         <p>
-                          Account funds ({getMoneyTypeLabel(item.definition.money_type)}):{' '}
-                          {formatPHP(a.account)}
-                          {a.untagged ? ' · some ledger funds are not tagged' : ''}
+                          {service ? 'Price' : 'Principal'}{' '}
+                          {formatPHP(item.occurrence.amount_centavos)}
+                          {item.occurrence.fee_centavos > 0
+                            ? ' · fees ' + formatPHP(item.occurrence.fee_centavos)
+                            : ''}{' '}
+                          · paid {formatPHP(item.paid)} · reserved {formatPHP(item.reserved)}{' '}
+                          {a && (
+                            <>
+                              {' '}
+                              · backed {formatPHP(a.backed)} · uncovered{' '}
+                              {formatPHP(item.remaining - a.backed)}
+                            </>
+                          )}
                         </p>
-                        <p>
-                          Budget after reservations (includes this item’s own hold once):{' '}
-                          {formatPHP(a.budget)}
-                        </p>
-                        <p>
-                          {a.stale
-                            ? 'Sync to assess affordability'
-                            : a.affordable
-                              ? 'Affordable in account and budget'
-                              : `Shortfall: account ${formatPHP(a.accountShortfall)}, budget ${formatPHP(a.budgetShortfall)}`}
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <button className={button} onClick={() => setPayment([item])}>
-                            Confirm payment
-                          </button>
+                        {a && (
+                          <>
+                            <p>
+                              Account funds ({getMoneyTypeLabel(item.definition.money_type)}):{' '}
+                              {formatPHP(a.account)}
+                              {a.untagged ? ' · some ledger funds are not tagged' : ''}
+                            </p>
+                            <p>
+                              Budget after reservations {formatPHP(a.budget)}
+                              {item.reserved > 0 ? ' including this hold' : ''}
+                            </p>
+                            <p>
+                              {a.stale
+                                ? 'Sync to assess affordability'
+                                : a.affordable
+                                  ? 'Affordable in account and budget'
+                                  : `Shortfall: account ${formatPHP(a.accountShortfall)}, budget ${formatPHP(a.budgetShortfall)}`}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {(!service || item !== open[0]) && (
+                                <button className={button} onClick={() => setPayment([item])}>
+                                  Confirm payment
+                                </button>
+                              )}
+                              <button
+                                className={button}
+                                disabled={
+                                  item.reserved === item.remaining || a.budget < item.remaining
+                                }
+                                onClick={() =>
+                                  void safely(async () =>
+                                    setReview({
+                                      title: 'Reserve funds?',
+                                      description: `Hold ${formatPHP(item.remaining)} for this item. This changes available budget without moving money.`,
+                                      events: await prepareReservation(item, item.remaining),
+                                    }),
+                                  )
+                                }
+                              >
+                                Reserve funds
+                              </button>
+                              {item.reserved > 0 && (
+                                <button
+                                  className={button}
+                                  onClick={() =>
+                                    void safely(async () =>
+                                      setReview({
+                                        title: 'Release reservation?',
+                                        description:
+                                          'The payment remains due. Its held money becomes available.',
+                                        events: await prepareReservation(item, 0),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Release funds
+                                </button>
+                              )}
+                              {d.kind === 'subscription' && (
+                                <button
+                                  className={button}
+                                  onClick={() =>
+                                    void safely(async () =>
+                                      setReview({
+                                        title: 'Skip this occurrence?',
+                                        description:
+                                          'No money will move. Any reservation for this item is released.',
+                                        events: await prepareResolution(item, 'skipped'),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  Skip occurrence
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                        {item.status === 'skipped' && d.state !== 'canceled' && (
                           <button
                             className={button}
-                            disabled={item.reserved === item.remaining || a.budget < item.remaining}
                             onClick={() =>
                               void safely(async () =>
                                 setReview({
-                                  title: 'Reserve funds?',
-                                  description: `Hold ${formatPHP(item.remaining)} for this item. This changes available budget without moving money.`,
-                                  events: await prepareReservation(item, item.remaining),
+                                  title: 'Reopen due item?',
+                                  description: 'The original terms return. No payment is recorded.',
+                                  events: await prepareResolution(item, 'open'),
                                 }),
                               )
                             }
                           >
-                            Reserve funds
+                            Reopen occurrence
                           </button>
-                          {item.reserved > 0 && (
-                            <button
-                              className={button}
-                              onClick={() =>
-                                void safely(async () =>
-                                  setReview({
-                                    title: 'Release reservation?',
-                                    description:
-                                      'The payment remains due. Its held money becomes available.',
-                                    events: await prepareReservation(item, 0),
-                                  }),
-                                )
-                              }
-                            >
-                              Release funds
-                            </button>
-                          )}
-                          {d.kind === 'subscription' && (
-                            <button
-                              className={button}
-                              onClick={() =>
-                                void safely(async () =>
-                                  setReview({
-                                    title: 'Skip this occurrence?',
-                                    description:
-                                      'No money will move. Any reservation for this item is released.',
-                                    events: await prepareResolution(item, 'skipped'),
-                                  }),
-                                )
-                              }
-                            >
-                              Skip occurrence
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                    {item.status === 'skipped' && d.state !== 'canceled' && (
-                      <button
-                        className={button}
-                        onClick={() =>
-                          void safely(async () =>
-                            setReview({
-                              title: 'Reopen due item?',
-                              description: 'The original terms return. No payment is recorded.',
-                              events: await prepareResolution(item, 'open'),
-                            }),
+                        )}
+                        {payments
+                          .filter(
+                            (p) =>
+                              p.type === 'payment' &&
+                              p.allocations.some((a) => a.occurrence_key === item.occurrence.key),
                           )
-                        }
-                      >
-                        Reopen occurrence
-                      </button>
-                    )}
-                    {payments
-                      .filter(
-                        (p) =>
-                          p.type === 'payment' &&
-                          p.allocations.some((a) => a.occurrence_key === item.occurrence.key),
-                      )
-                      .map((p) => {
-                        if (p.type !== 'payment') return null
-                        const row = data.rows.find(
-                          (r) =>
-                            !r.voided_at &&
-                            (r.financial?.chain_id ?? r.group_id) === p.purchase_chain_id,
-                        )
-                        return (
-                          <div className="flex flex-wrap gap-2" key={p.id}>
-                            <Link
-                              className="text-accent underline"
-                              to={`/history?payment=${p.purchase_chain_id}`}
-                            >
-                              Open payment in History
-                            </Link>
-                            {row && (
-                              <button
-                                className={button}
-                                onClick={() =>
-                                  setReview({
-                                    title: 'Void this payment?',
-                                    description:
-                                      'The entire linked expense is voided. Its allocations reopen across all affected installments.',
-                                    voidGroup: row.group_id,
-                                  })
-                                }
-                              >
-                                Void linked payment
-                              </button>
-                            )}
-                          </div>
-                        )
-                      })}
-                  </div>
-                </details>
-              )
-            })}
-          </section>
-        )
-      })}
-      <ReminderQueue />
-      <div className="flex flex-wrap justify-between gap-x-2 text-sm text-accent">
-        <Link className="py-3" to="/debts">
-          Debts · Utang
-        </Link>
-        <Link className="py-3" to="/goals">
-          Goals & allocations
-        </Link>
-      </div>
-      {allocations.length > 0 && (
-        <section className="card space-y-2 p-4">
-          <h2 className="font-semibold">Monthly goal allocations</h2>
-          {allocations.map((r) => (
-            <p key={r.key} className="text-sm">
-              {r.due} · goal allocation · {r.status} · {formatPHP(r.funded)} /{' '}
-              {formatPHP(r.requested)} ·{' '}
-              <Link className="text-accent underline" to={`/goals?envelope=${r.envelope}`}>
-                Open the same goal occurrence
-              </Link>
-            </p>
-          ))}
-        </section>
-      )}
-      <button
-        className="min-h-11 border-t border-line text-left text-sm text-ink-soft"
-        onClick={() => setLegacy((v) => !v)}
-        aria-expanded={legacy}
-      >
-        Legacy auto-post templates {legacy ? '−' : '+'}
-      </button>
-      {legacy && (
-        <LegacyRecurring
-          convertedIds={new Set(definitions.map((d) => d.legacy_template_id))}
-          onConvert={(template) =>
-            void safely(async () => {
-              const event = await prepareLegacyConversion(template)
-              setReview({
-                title: 'Convert to payment confirmation?',
-                description: `Auto-posting stops atomically when this conversion syncs. The first unconsumed due date is ${event.start_on}; earlier posted or voided occurrences stay consumed. This conversion creates no money.`,
-                events: [event],
-              })
-            })
-          }
-        />
+                          .map((p) => {
+                            if (p.type !== 'payment') return null
+                            const row = data.rows.find(
+                              (r) =>
+                                !r.voided_at &&
+                                (r.financial?.chain_id ?? r.group_id) === p.purchase_chain_id,
+                            )
+                            return (
+                              <div className="flex flex-wrap gap-2" key={p.id}>
+                                {service && (
+                                  <p className="w-full">
+                                    {row
+                                      ? manilaDayKey(new Date(row.occurred_at)) +
+                                        ' · ' +
+                                        getMoneyTypeLabel(row.money_type)
+                                      : 'Voided'}{' '}
+                                    ·{' '}
+                                    {formatPHP(
+                                      p.allocations.find(
+                                        (a) => a.occurrence_key === item.occurrence.key,
+                                      )!.amount_centavos,
+                                    )}
+                                  </p>
+                                )}
+                                <Link
+                                  className="text-accent underline"
+                                  to={`/history?payment=${p.purchase_chain_id}`}
+                                >
+                                  Open payment in History
+                                </Link>
+                                {row && (
+                                  <button
+                                    className={button}
+                                    onClick={() =>
+                                      setReview({
+                                        title: 'Void this payment?',
+                                        description:
+                                          'The entire linked expense will be voided, including any allocations to other bills.',
+                                        voidGroup: row.group_id,
+                                      })
+                                    }
+                                  >
+                                    Void linked payment
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })}
+                      </div>
+                    </details>
+                  )
+                },
+              )}
+            </section>
+          )
+          return service ? (
+            <BottomSheet
+              key={d.schedule_id}
+              open={!editing && !payment && !review}
+              label={d.name}
+              onClose={closeService}
+            >
+              {content}
+            </BottomSheet>
+          ) : (
+            content
+          )
+        })}
+      {!dashboard && (
+        <>
+          <ReminderQueue />
+          <div className="flex flex-wrap justify-between gap-x-2 text-sm text-accent">
+            <Link className="py-3" to="/debts">
+              Debts · Utang
+            </Link>
+            <Link className="py-3" to="/goals">
+              Goals & allocations
+            </Link>
+          </div>
+          {allocations.length > 0 && (
+            <section className="card space-y-2 p-4">
+              <h2 className="font-semibold">Monthly goal allocations</h2>
+              {allocations.map((r) => (
+                <p key={r.key} className="text-sm">
+                  {r.due} · goal allocation · {r.status} · {formatPHP(r.funded)} /{' '}
+                  {formatPHP(r.requested)} ·{' '}
+                  <Link className="text-accent underline" to={`/goals?envelope=${r.envelope}`}>
+                    Open the same goal occurrence
+                  </Link>
+                </p>
+              ))}
+            </section>
+          )}
+          <button
+            className="min-h-11 border-t border-line text-left text-sm text-ink-soft"
+            onClick={() => setLegacy((v) => !v)}
+            aria-expanded={legacy}
+          >
+            Legacy auto-post templates {legacy ? '−' : '+'}
+          </button>
+          {legacy && (
+            <LegacyRecurring
+              convertedIds={new Set(definitions.map((d) => d.legacy_template_id))}
+              onConvert={(template) =>
+                void safely(async () => {
+                  const event = await prepareLegacyConversion(template)
+                  setReview({
+                    title: 'Convert to payment confirmation?',
+                    description: `Auto-posting stops atomically when this conversion syncs. The first unconsumed due date is ${event.start_on}; earlier posted or voided occurrences stay consumed. This conversion creates no money.`,
+                    events: [event],
+                  })
+                })
+              }
+            />
+          )}
+        </>
       )}
       {editing && (
         <ScheduleEditor
@@ -515,12 +685,43 @@ export function Upcoming() {
           value={typeof editing === 'string' ? null : editing}
           kind={typeof editing === 'string' ? editing : editing.kind}
           categories={data.categories}
+          preference={
+            typeof editing === 'string'
+              ? defaultSubscriptionPreference
+              : (preferences.subscriptions[editing.schedule_id] ?? defaultSubscriptionPreference)
+          }
+          remindersEnabled={preferences.enabled}
           reviewing={!!review}
           onClose={() => setEditing(null)}
-          onReview={(event, reviseSaved) =>
+          onReview={(event, reviseSaved, pref, reserve) =>
             void safely(async () => {
               const events = await prepareScheduleTerms(event, reviseSaved)
+              if (reserve) {
+                const bill = occurrenceFor(
+                  event,
+                  event.cycle === 'weekly' ? event.start_on : event.start_on.slice(0, 7),
+                )
+                const amount = planPrice(event)
+                const first: DueItem = {
+                  definition: event,
+                  occurrence: bill,
+                  remaining: amount,
+                  paid: 0,
+                  reserved: 0,
+                  status: 'upcoming',
+                  reminder: false,
+                }
+                if (funds.check(first).budget < amount) {
+                  toast.show(
+                    'Not enough free budget. Turn off Reserve funds or adjust the amount.',
+                    'error',
+                  )
+                  return
+                }
+                events.push(...(await prepareReservation(first, amount)))
+              }
               setReview({
+                pref,
                 title: 'Save schedule?',
                 description:
                   editing && typeof editing !== 'string'
@@ -538,7 +739,7 @@ export function Upcoming() {
                               )}. Existing holds stay capped at the revised amount. Items with payment links retain their terms.`
                           : 'Saved due items and payments retain their original terms.'
                       }`
-                    : `This creates reminders only. ${event.kind === 'installment' ? `${event.amounts.length} installments; principal ${formatPHP(sumCentavos(event.amounts))}; entered fees ${formatPHP(sumCentavos(event.fees))}` : `Monthly ${formatPHP(sumCentavos([...event.amounts, ...event.fees]))}`}. Starts ${event.start_on}, nominal day ${event.day}, ${getMoneyTypeLabel(event.money_type)}. No cash movement or purchase is recorded.`,
+                    : `${event.name} · ${event.kind === 'installment' ? `${event.amounts.length} installments; principal ${formatPHP(sumCentavos(event.amounts))}; entered fees ${formatPHP(sumCentavos(event.fees))}` : `${event.cycle ?? 'monthly'} ${formatPHP(planPrice(event))}`}. Starts ${event.start_on} · ${getMoneyTypeLabel(event.money_type)}. ${reserve ? 'Reserve the first payment from available budget. ' : ''}No cash movement or purchase is recorded.`,
                 events,
               })
             })
@@ -601,6 +802,8 @@ function ScheduleEditor({
   value,
   kind,
   categories,
+  preference,
+  remindersEnabled,
   onClose,
   onReview,
   reviewing,
@@ -609,9 +812,20 @@ function ScheduleEditor({
   value: ScheduleDefinition | null
   kind: ScheduleDefinition['kind']
   categories: Category[]
+  preference: SubscriptionPreference
+  remindersEnabled: boolean
   onClose: () => void
-  onReview: (event: ScheduleDefinition, reviseSaved: boolean) => void
+  onReview: (
+    event: ScheduleDefinition,
+    reviseSaved: boolean,
+    pref: SubscriptionPreference | undefined,
+    reserve: boolean,
+  ) => void
 }) {
+  const service = kind === 'subscription'
+  const [cycle, setCycle] = useState<BillingCycle>(value?.cycle ?? 'monthly')
+  const [pref, setPref] = useState(preference)
+  const [reserve, setReserve] = useState(false)
   const [name, setName] = useState(value?.name ?? ''),
     [category, setCategory] = useState(value?.category_id ?? ''),
     [account, setAccount] = useState<MoneyType | null>(value?.money_type ?? null),
@@ -627,15 +841,19 @@ function ScheduleEditor({
   function submit(e: FormEvent) {
     e.preventDefault()
     try {
-      const parsed = amounts
-          .trim()
-          .split(/\n|,/)
-          .map((v) => parseAmountToCentavos(v)),
-        feeValues = fees.trim()
-          ? fees
+      const parsed = service
+          ? [parseAmountToCentavos(amounts)]
+          : amounts
               .trim()
               .split(/\n|,/)
-              .map((v) => parseAmountToCentavos(v))
+              .map((v) => parseAmountToCentavos(v)),
+        feeValues = fees.trim()
+          ? service
+            ? [parseAmountToCentavos(fees)]
+            : fees
+                .trim()
+                .split(/\n|,/)
+                .map((v) => parseAmountToCentavos(v))
           : parsed.map(() => 0),
         cat = categories.find((c) => c.id === category)
       if (
@@ -656,12 +874,15 @@ function ScheduleEditor({
           schedule_id: sid,
           name: name.trim(),
           kind,
+          ...(cycle === 'monthly' ? {} : { cycle }),
           envelope_id: value?.envelope_id ?? cat.envelope_id,
           category_id: cat.id,
           money_type: account,
           start_on: start,
           day: Number(day),
-          effective_month: value ? nextMonthKey(manilaMonthKey(new Date())) : start.slice(0, 7),
+          effective_month: value
+            ? [value.effective_month, nextMonthKey(manilaMonthKey(new Date()))].sort().at(-1)!
+            : start.slice(0, 7),
           state: value?.state ?? 'active',
           amounts: parsed as number[],
           fees: feeValues as number[],
@@ -671,7 +892,12 @@ function ScheduleEditor({
         }
       if (value && cat.envelope_id !== value.envelope_id)
         throw new RangeError('Future terms must stay in the same envelope')
-      onReview(parseScheduleEvent(event) as ScheduleDefinition, reviseSaved)
+      onReview(
+        parseScheduleEvent(event) as ScheduleDefinition,
+        reviseSaved,
+        service ? pref : undefined,
+        reserve,
+      )
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Review the form')
     }
@@ -706,6 +932,36 @@ function ScheduleEditor({
             onChange={(e) => setName(e.target.value)}
           />
         </label>
+        {service && (
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block text-sm">
+              Billing cycle
+              <select
+                className={field}
+                value={cycle}
+                disabled={!!value}
+                onChange={(e) => setCycle(e.target.value as BillingCycle)}
+              >
+                {billingCycles.map((c) => (
+                  <option key={c} value={c}>
+                    {c[0].toUpperCase() + c.slice(1)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm">
+              {cycle[0].toUpperCase() + cycle.slice(1)} amount
+              <input
+                required
+                inputMode="decimal"
+                className={field}
+                value={amounts}
+                placeholder="0.00"
+                onChange={(e) => setAmounts(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         <label className="block text-sm">
           Category
           <select
@@ -726,7 +982,11 @@ function ScheduleEditor({
         </label>
         <MoneyTypePicker value={account} onChange={setAccount} label="Payment account" />
         <label className="block text-sm">
-          First due month / start date (Manila)
+          {service
+            ? value
+              ? 'First billing date (Manila)'
+              : 'Next billing date (Manila)'
+            : 'First due month / start date (Manila)'}
           <input
             required
             type="date"
@@ -739,43 +999,83 @@ function ScheduleEditor({
             }}
           />
         </label>
-        <label className="block text-sm">
-          Nominal billing day (29–31 clamp, then return)
-          <input
-            required
-            type="number"
-            min="1"
-            max="31"
-            className={field}
-            value={day}
-            onChange={(e) => setDay(e.target.value)}
-          />
-        </label>
-        <label className="block text-sm">
-          {kind === 'subscription'
-            ? 'Monthly amount'
-            : 'Principal amounts: one per installment, one per line (maximum 120)'}
-          <textarea
-            required
-            rows={kind === 'subscription' ? 1 : 4}
-            className={field}
-            value={amounts}
-            onChange={(e) => setAmounts(e.target.value)}
-          />
-        </label>
-        <label className="block text-sm">
-          Entered fees (optional, one per amount)
-          <textarea
-            rows={2}
-            className={field}
-            value={fees}
-            onChange={(e) => setFees(e.target.value)}
-          />
-        </label>
+        {(!service || (value && cycle !== 'weekly')) && (
+          <label className="block text-sm">
+            Billing day (1–31)
+            <input
+              required
+              type="number"
+              min="1"
+              max="31"
+              className={field}
+              value={day}
+              onChange={(e) => setDay(e.target.value)}
+              aria-describedby="billing-day-hint"
+            />
+            <span id="billing-day-hint" className="mt-1 block text-xs text-ink-soft">
+              If a month is shorter, Tin uses its last day, then goes back to your chosen day when
+              possible.
+            </span>
+          </label>
+        )}
+        {service ? (
+          <>
+            <details open={!!value?.fees[0]}>
+              <summary className="min-h-11 py-2 text-sm text-ink-soft">
+                Optional fee per renewal
+              </summary>
+              <label className="block text-sm">
+                Fee
+                <input
+                  inputMode="decimal"
+                  className={field}
+                  value={fees}
+                  onChange={(e) => setFees(e.target.value)}
+                />
+              </label>
+            </details>
+            <PlanPreferences pref={pref} name={name} change={setPref} />
+            {!remindersEnabled && (
+              <p className="text-sm text-ink-soft">In-app reminders are turned off in Settings.</p>
+            )}
+            {!value && (
+              <label className="flex min-h-11 items-center gap-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={reserve}
+                  onChange={(e) => setReserve(e.target.checked)}
+                />
+                Reserve funds for the first renewal
+              </label>
+            )}
+          </>
+        ) : (
+          <>
+            <label className="block text-sm">
+              Principal amounts: one per installment, one per line (maximum 120)
+              <textarea
+                required
+                rows={4}
+                className={field}
+                value={amounts}
+                onChange={(e) => setAmounts(e.target.value)}
+              />
+            </label>
+            <label className="block text-sm">
+              Entered fees (optional, one per amount)
+              <textarea
+                rows={2}
+                className={field}
+                value={fees}
+                onChange={(e) => setFees(e.target.value)}
+              />
+            </label>
+          </>
+        )}
         {kind === 'installment' && (
           <>
             <label className="block text-sm">
-              Has this purchase already been recorded?
+              Did you already record the full purchase price as an expense?
               <select
                 required
                 className={field}
@@ -913,8 +1213,8 @@ function PaymentEditor({
           {items.length > 1 ? 'Review early payoff' : 'Confirm payment'}
         </h2>
         <p className="text-sm">
-          {formatPHP(total)} remaining. Extra payments are allocated in due order. Fees are only
-          those you entered.
+          {items[0].definition.name} · {items[0].occurrence.due_on} · {formatPHP(total)} remaining.
+          {items.length > 1 ? ' Extra payments are allocated in due order.' : ''}
         </p>
         <label className="block text-sm">
           Existing installment or subscription expense

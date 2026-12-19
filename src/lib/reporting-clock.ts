@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 import { useSyncExternalStore } from 'react'
 import { fromManilaInput, manilaDayKey, shiftDayKey, type WeekStart } from './dates'
 import { WEEK_START_KEY } from './local-keys'
@@ -10,11 +11,24 @@ function refresh() {
   for (const listener of listeners) listener()
   schedule()
 }
+const pending = new Set<number>()
+export function trackEffectiveTimes(rows: readonly { occurred_at: string }[]) {
+  for (const row of rows) {
+    const at = Date.parse(row.occurred_at)
+    if (at > now.getTime()) pending.add(at)
+  }
+  schedule()
+}
 function schedule() {
   clearTimeout(timer)
   if (!listeners.size) return
   const next = fromManilaInput(`${shiftDayKey(manilaDayKey(now), 1)}T00:00`)!
-  timer = setTimeout(refresh, Math.max(1, new Date(next).getTime() - Date.now() + 5))
+  let wake = Date.parse(next)
+  for (const at of pending) {
+    if (at <= now.getTime()) pending.delete(at)
+    else wake = Math.min(wake, at)
+  }
+  timer = setTimeout(refresh, Math.max(1, wake - Date.now() + 5))
 }
 function subscribe(listener: () => void) {
   const first = !listeners.size
@@ -48,7 +62,7 @@ const preferenceListeners = new Set<() => void>()
 let memoryWeekStart: WeekStart = 'monday'
 export function readWeekStart(): WeekStart {
   try {
-    return localStorage.getItem(WEEK_START_KEY) === 'sunday' ? 'sunday' : 'monday'
+    return localStorage.getItem(personalKey(WEEK_START_KEY)) === 'sunday' ? 'sunday' : 'monday'
   } catch {
     return memoryWeekStart
   }
@@ -56,7 +70,7 @@ export function readWeekStart(): WeekStart {
 export function cacheWeekStart(value: WeekStart) {
   memoryWeekStart = value
   try {
-    localStorage.setItem(WEEK_START_KEY, value)
+    localStorage.setItem(personalKey(WEEK_START_KEY), value)
   } catch {
     /* cached in memory only when storage is unavailable */
   }
