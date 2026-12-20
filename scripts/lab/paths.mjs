@@ -16,8 +16,8 @@ mkdirSync(OUT, { recursive: true })
 export const POSTGRES =
   process.env.TIN_LAB_POSTGRES ?? join(homedir(), 'scoop/apps/postgresql/current/bin')
 
-/** Load a package from TIN_LAB_MODULES, or from a copy npx already saved. */
-export function tool(name) {
+/** Find a package in TIN_LAB_MODULES, or in a copy npx already saved. */
+export function toolPath(name) {
   const cache = join(process.env.LOCALAPPDATA ?? homedir(), 'npm-cache/_npx')
   const folders = process.env.TIN_LAB_MODULES
     ? [process.env.TIN_LAB_MODULES]
@@ -31,5 +31,7 @@ export function tool(name) {
     throw new Error(
       `The lab needs ${name}. Set TIN_LAB_MODULES to a node_modules folder that has it.`,
     )
-  return createRequire(found)(name)
+  return createRequire(found).resolve(name)
 }
+/** Load that package. */
+export const tool = (name) => createRequire(import.meta.url)(toolPath(name))

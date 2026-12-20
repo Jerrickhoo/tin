@@ -98,6 +98,7 @@ node scripts/lab/migrations.mjs     # migrations and the reset race
 node scripts/lab/server-tests.mjs   # acceptance and recurring tests on PostgreSQL
 node scripts/lab/reset.mjs          # milestone 1 in the browser
 node scripts/lab/screens.mjs        # milestone 2 in the browser
+node scripts/lab/release.mjs        # the release script, with made-up accounts
 ```
 
 - The lab starts its own PostgreSQL on 127.0.0.1, builds the app with fake settings, refuses any bundle that names a hosted project, and deletes its database when it ends.
@@ -115,8 +116,29 @@ These block a release:
 2. **The installed app on a real phone.** Only Microsoft Edge on Windows was used.
 3. **Upgrading from the deployed build.** The lab recreated its stored data, but did not run the old app against the new server.
 4. **Order.** Install migrations 015, 016 and 017, in that order, before enabling this client. `main` already contains the same 015, so check whether production has it before installing anything.
-5. **A release script for these migrations.** `scripts/release-p5.mjs` only handles 011–014. `scripts/prepare-p8-release.mjs` only works once 015–017 are installed, so it cannot make the backup needed beforehand. Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
+5. **A release script for these migrations.** Written and tested locally on 20 December 2026, but never run on a hosted project. See [Install the migrations](#install-the-migrations). Run it on staging before production. Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
 6. **Merge `main` first.** Done on 20 December 2026, including the Vite 8.3.7 security patch. All checks were rerun on the merged code and passed.
 7. **Authorization.** Staging, migrations and deployment each need a separate go-ahead.
 
 Stop on any money mismatch and keep the ledger, queue and evidence. Do not clear local storage to fix a failed test on a real device. Do not remove generation checks to accommodate old clients.
+
+## Install the migrations
+
+`scripts/release-015-017.mjs` installs whichever of 015, 016 and 017 are missing. Each target needs its own go-ahead. Do staging first, then repeat with `production` in place of `staging`:
+
+```powershell
+node scripts/release-015-017.mjs prepare staging
+node scripts/release-015-017.mjs apply staging --backup=<code from prepare>
+node scripts/release-015-017.mjs verify staging
+```
+
+1. **Prepare** only reads. It finds what is installed, saves a private backup in `output/review`, restores that backup on this computer and rehearses the install there.
+2. **Apply** installs in one transaction. It stops and undoes everything if the data changed after the backup, or if a migration changes an existing row or table, breaks an account's money checks or leaves permissions wrong.
+3. **Verify** only reads. It compares the installed code with the rehearsal and the data with the backup, and checks that each account sees only its own rows. For production, it also checks what the website can reach.
+
+- Do not use Tin between prepare and verify. A change before apply makes it refuse, and a change after it makes verify report a difference.
+- If apply says the result is unknown, do not run it again. Run verify.
+- Prepare refuses if the history and the database disagree, if there is an unknown table, or if server code was edited by hand. Find out why before going further.
+- Keep the backup. It holds private money data, so never commit or share it. There is no automatic restore: the script only proves that the backup can be restored.
+- Deploy soon after production passes verify, and do not reset an account in between. The old app could not save after a reset until it was refreshed.
+- The local tests use a stand-in for the Supabase tool. The real tool, its time limits and hosted permissions are first tested on staging. The website check does not run there.

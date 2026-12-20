@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "check": "node scripts/check-app.mjs",
-    "check:guards": "node --test scripts/p2-staging.test.mjs scripts/check-app.test.mjs",
+    "check:guards": "node --test scripts/p2-staging.test.mjs scripts/check-app.test.mjs scripts/release-015-017.test.mjs",
     "check:release-schema": "node scripts/check-release-schema.mjs",
     "check:sql": "node scripts/check-financial-sql.mjs",
     "dev": "vite",
