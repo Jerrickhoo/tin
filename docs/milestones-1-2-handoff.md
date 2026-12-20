@@ -116,7 +116,7 @@ These block a release:
 3. **Upgrading from the deployed build.** The lab recreated its stored data, but did not run the old app against the new server.
 4. **Order.** Install migrations 015, 016 and 017, in that order, before enabling this client. `main` already contains the same 015, so check whether production has it before installing anything.
 5. **A release script for these migrations.** `scripts/release-p5.mjs` only handles 011–014. `scripts/prepare-p8-release.mjs` only works once 015–017 are installed, so it cannot make the backup needed beforehand. Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
-6. **Merge `main` first.** `main` has four commits that `revamp` does not. Most of their content is already here, but the Vite 8.3.7 security patch is not.
+6. **Merge `main` first.** Done on 20 December 2026, including the Vite 8.3.7 security patch. All checks were rerun on the merged code and passed.
 7. **Authorization.** Staging, migrations and deployment each need a separate go-ahead.
 
 Stop on any money mismatch and keep the ledger, queue and evidence. Do not clear local storage to fix a failed test on a real device. Do not remove generation checks to accommodate old clients.
