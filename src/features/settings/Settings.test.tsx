@@ -162,7 +162,7 @@ it('keeps the reset panel available after failure and reports a readable error',
 it('keeps the Settings opening door available when Home has retired its offer', async () => {
   m.opening.mockResolvedValue(true)
   open()
-  await screen.findByText(/Recorded. Opening it again adds a second set/)
+  await screen.findByText(/Recorded. Add another account or correct a balance/)
   fireEvent.click(screen.getByRole('button', { name: /Opening balances/ }))
   expect(screen.getByRole('dialog').textContent).toBe('Previously recorded')
   expect(m.reset).not.toHaveBeenCalled()

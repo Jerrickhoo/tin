@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { groupEntries, type EntryRow } from './groups'
+import { MOVEMENT_INTENTS, type MovementIntent } from './financial'
 import {
   EMPTY_QUERY,
   filterGroups,
   isQueryActive,
+  legsIn,
+  MOVEMENT_TYPES,
   totalsFor,
   type LedgerQuery,
 } from './ledger-filter'
@@ -66,7 +69,7 @@ describe('isQueryActive', () => {
   it('is true once any part is set', () => {
     expect(isQueryActive(q({ text: 'food' }))).toBe(true)
     expect(isQueryActive(q({ categoryIds: ['cat-food'] }))).toBe(true)
-    expect(isQueryActive(q({ kinds: ['income'] }))).toBe(true)
+    expect(isQueryActive(q({ types: ['income'] }))).toBe(true)
   })
 })
 
@@ -126,11 +129,11 @@ describe('filterGroups', () => {
     expect(found.totalCentavos).toBe(10_000_00)
   })
 
-  it('filters by kind', () => {
+  it('filters by type', () => {
     const groups = groupsOf([...incomeGroup(1_000_00), row({ kind: 'expense' })])
-    expect(filterGroups(groups, q({ kinds: ['income'] }), NAMES)).toHaveLength(1)
-    expect(filterGroups(groups, q({ kinds: ['expense'] }), NAMES)).toHaveLength(1)
-    expect(filterGroups(groups, q({ kinds: ['income', 'expense'] }), NAMES)).toHaveLength(2)
+    expect(filterGroups(groups, q({ types: ['income'] }), NAMES)).toHaveLength(1)
+    expect(filterGroups(groups, q({ types: ['purchase'] }), NAMES)).toHaveLength(1)
+    expect(filterGroups(groups, q({ types: ['income', 'purchase'] }), NAMES)).toHaveLength(2)
   })
 
   it('filters by category', () => {
@@ -146,7 +149,7 @@ describe('filterGroups', () => {
     ])
     const found = filterGroups(
       groups,
-      q({ text: 'lunch', categoryIds: ['cat-food'], kinds: ['expense'] }),
+      q({ text: 'lunch', categoryIds: ['cat-food'], types: ['purchase'] }),
       NAMES,
     )
     expect(found).toHaveLength(1)
@@ -269,8 +272,8 @@ describe('date range', () => {
   })
 
   it('combines with the other filters rather than replacing them', () => {
-    expect(run({ from: '2026-02-01', kinds: ['income'] })).toHaveLength(0)
-    expect(run({ from: '2026-02-01', kinds: ['expense'] })).toHaveLength(2)
+    expect(run({ from: '2026-02-01', types: ['income'] })).toHaveLength(0)
+    expect(run({ from: '2026-02-01', types: ['purchase'] })).toHaveLength(2)
   })
 })
 
@@ -306,5 +309,66 @@ describe('envelope filter', () => {
     ])
     const query = { ...EMPTY_QUERY, envelopeIds: ['env-wants', 'env-savings'] }
     expect(filterGroups(groups, query, NAMES)).toHaveLength(2)
+  })
+})
+
+describe('money meaning', () => {
+  const meant = (intent: MovementIntent, amount: number, kind: EntryRow['kind']) =>
+    row({
+      kind,
+      category_id: null,
+      amount_centavos: amount,
+      financial: {
+        version: 1,
+        intent,
+        operation_id: 'op',
+        recorded_at: '2026-07-24T04:00:00.000Z',
+        chain_id: 'chain',
+      },
+    })
+  const only = (type: LedgerQuery['types'][number], rows: EntryRow[]) =>
+    filterGroups(groupsOf(rows), q({ types: [type] }), NAMES)
+
+  it('never calls an 80 refund or a 2,500 loan income', () => {
+    const rows = [
+      meant('merchant_refund', 80_00, 'income'),
+      meant('borrow_principal', 2_500_00, 'income'),
+    ]
+    expect(only('income', rows)).toHaveLength(0)
+    expect(only('return', rows).map((g) => g.totalCentavos)).toEqual([80_00])
+    expect(only('principal', rows).map((g) => g.totalCentavos)).toEqual([2_500_00])
+    expect(totalsFor(only('return', rows)).returnedCentavos).toBe(80_00)
+  })
+
+  it('does not call money lent or repaid a purchase', () => {
+    const rows = [
+      meant('lend_principal', -500_00, 'expense'),
+      meant('principal_paid', -200_00, 'expense'),
+      row(),
+    ]
+    expect(only('purchase', rows)).toHaveLength(1)
+    expect(only('principal', rows)).toHaveLength(2)
+  })
+
+  it('puts every meaning under exactly one filter', () => {
+    for (const intent of MOVEMENT_INTENTS) {
+      const found = MOVEMENT_TYPES.filter(
+        ({ type }) => only(type, [meant(intent, 100, 'adjustment')]).length,
+      )
+      expect(found, intent).toHaveLength(1)
+    }
+  })
+
+  it('counts 21,000 of a 30,000 salary for Needs and still shows it whole', () => {
+    const [salary] = filterGroups(
+      groupsOf(incomeGroup(30_000_00)),
+      q({ envelopeIds: ['env-needs'] }),
+      NAMES,
+    )
+    expect(salary.totalCentavos).toBe(30_000_00)
+    expect(salary.legs).toHaveLength(3)
+    expect(legsIn(salary, ['env-needs']).map((l) => l.amount_centavos)).toEqual([21_000_00])
+    expect(totalsFor([salary], ['env-needs']).receivedCentavos).toBe(21_000_00)
+    expect(totalsFor([salary]).receivedCentavos).toBe(30_000_00)
   })
 })

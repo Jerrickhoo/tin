@@ -34,7 +34,7 @@
 | F11–F14 · Statements                              | Passes locally | Same reference from two providers, repeated fares, overlapping files, interrupted batches and both sides of a transfer. A ₱5,000 withdrawal and ₱300 refund change cash by ₱300 and earnings by zero. Rows whose sign and type disagree now ask "Was this money in or out?"                                                                                         | Comparing and correcting old imports is still done by hand.                                                                                                                                                                                        |
 | F26 · Recurring posting                           | Passes locally | Refused push, failed date update, lost reply, restart, two devices together, the 31st in short months, and a deliberate void. Each due date has one group, none skipped or brought back.                                                                                                                                                                            | Run against the local server, not hosted Supabase.                                                                                                                                                                                                 |
 
-F23, F24, F25, F27 and F29 were left alone. The F25 cancellation problem is still open.
+F23, F24, F25, F27 and F29 were left for [milestone 3](milestone-3-handoff.md).
 
 ## Bugs found and fixed in this session
 

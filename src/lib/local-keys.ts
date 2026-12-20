@@ -43,6 +43,9 @@ export const WEEK_START_KEY = 'tin.week-start'
 export const BALANCE_REMINDER_KEY = 'tin.balance-reminder'
 export const REMINDER_PREFS_KEY = 'tin.reminder-preferences'
 
+/** Which envelopes show a pace line on Home, by envelope id (lib/pace-preference.ts). */
+export const PACE_LINE_KEY = 'tin.pace-line'
+
 /**
  * Keys that describe the PERSON, and so must not survive a logout.
  *
@@ -66,6 +69,7 @@ export const USER_SCOPED_LOCAL_KEYS = [
   WEEK_START_KEY,
   BALANCE_REMINDER_KEY,
   REMINDER_PREFS_KEY,
+  PACE_LINE_KEY,
 ] as const
 
 /**

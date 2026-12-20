@@ -5,10 +5,14 @@ import { manilaDayKey, manilaMonthKey, shiftDayKey } from '../../lib/dates'
 import { formatPHP } from '../../lib/money'
 import { getMoneyTypeLabel } from '../../lib/money-type'
 import {
+  changeLabel,
   combinedFunding,
   shortDate,
   isOutstanding,
   planPrice,
+  planTimeline,
+  stateLabel,
+  subscriptionsPaidOut,
   subscriptionSummary,
 } from '../../lib/subscriptions'
 import {
@@ -133,7 +137,7 @@ type Props = {
   onOpen: (id: string) => void
   onAdd: () => void
 }
-const filters = ['All', 'Due soon', 'Paid', 'Paused', 'Canceled'] as const
+const filters = ['All', 'Due soon', 'Paid', 'Stopped', 'Canceled'] as const
 export function Subscriptions({
   plans,
   items,
@@ -146,13 +150,20 @@ export function Subscriptions({
   onAdd,
 }: Props) {
   const [filter, setFilter] = useState<(typeof filters)[number]>('All')
-  const stats = subscriptionSummary(plans, items, now)
+  const timelines = plans
+    .filter((d) => d.kind === 'subscription')
+    .map((d) => planTimeline(d, audit, now))
+  const stats = subscriptionSummary(
+    timelines.map((t) => t.plan),
+    items,
+    now,
+  )
+  const paidOut = subscriptionsPaidOut(rows, audit, now)
   const snapshot = scheduleFunds(rows, audit, now)
   const funds = combinedFunding(stats.month, rows, audit, now, snapshot)
   const today = manilaDayKey(now)
-  const services = plans
-    .filter((d) => d.kind === 'subscription')
-    .map((d) => {
+  const services = timelines
+    .map(({ plan: d, next: change }) => {
       const bills = items.filter((i) => i.definition.schedule_id === d.schedule_id)
       const next = bills.find(isOutstanding)
       const paid = bills.some(
@@ -162,13 +173,13 @@ export function Subscriptions({
       const group = soon
         ? 'Due soon'
         : d.state === 'paused'
-          ? 'Paused'
+          ? 'Stopped'
           : d.state === 'canceled'
             ? 'Canceled'
             : paid
               ? 'Paid this month'
               : 'Coming up'
-      return { d, next, paid, soon, group }
+      return { d, change, next, paid, soon, group }
     })
     .sort((a, b) =>
       (a.next?.occurrence.due_on ?? 'z').localeCompare(b.next?.occurrence.due_on ?? 'z'),
@@ -176,7 +187,15 @@ export function Subscriptions({
   const visible = services.filter(
     ({ d, soon, paid }) =>
       filter === 'All' ||
-      (filter === 'Due soon' ? soon : filter === 'Paid' ? paid : d.state === filter.toLowerCase()),
+      (filter === 'Due soon'
+        ? soon
+        : filter === 'Paid'
+          ? paid
+          : stateLabel(d.state) === filter.toLowerCase()),
+  )
+  // Canceled is only for plans ended before Tin kept their unpaid bills.
+  const offered = filters.filter(
+    (f) => f !== 'Canceled' || services.some(({ d }) => d.state === 'canceled'),
   )
   return (
     <>
@@ -197,35 +216,48 @@ export function Subscriptions({
           <strong className="block text-3xl tabular-nums text-accent [overflow-wrap:anywhere]">
             {formatPHP(stats.monthly)}
           </strong>
-          <p className="text-sm">{formatPHP(stats.yearly)} estimated per year</p>
+          <p className="text-sm">
+            {formatPHP(stats.yearly)} estimated per year at current prices, fees included
+          </p>
         </div>
         <p className="flex flex-wrap justify-between gap-2 text-sm text-ink-soft">
           <span>{stats.active} active</span>
-          <span>{stats.paused} paused</span>
-          <span>{stats.dueSoon} due soon</span>
+          {stats.paused > 0 && <span>{stats.paused} stopped</span>}
+          {stats.dueSoon > 0 && <span>{stats.dueSoon} due soon</span>}
         </p>
         <div className="space-y-2 border-t border-line pt-3 text-sm">
           <div className="flex flex-wrap justify-between gap-1">
-            <strong>This month</strong>
+            <strong>Bills due this month</strong>
             <span>
-              {stats.completed} of {stats.count} paid
+              {stats.count > 0 ? `${stats.completed} of ${stats.count} paid` : 'Nothing due'}
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-line">
-            <div
-              className="h-full rounded-full bg-pos"
-              style={{
-                width:
-                  (stats.paid + stats.remaining
-                    ? (100 * stats.paid) / (stats.paid + stats.remaining)
-                    : 0) + '%',
-              }}
-            />
-          </div>
-          <div className="flex flex-wrap justify-between gap-1 text-xs text-ink-soft">
-            <span>{formatPHP(stats.paid)} paid</span>
-            <span>{formatPHP(stats.remaining)} remaining</span>
-          </div>
+          {stats.count > 0 && (
+            <>
+              <div className="h-2 overflow-hidden rounded-full bg-line">
+                <div
+                  className="h-full rounded-full bg-pos"
+                  style={{
+                    width:
+                      (stats.paid + stats.remaining
+                        ? (100 * stats.paid) / (stats.paid + stats.remaining)
+                        : 0) + '%',
+                  }}
+                />
+              </div>
+              <div className="flex flex-wrap justify-between gap-1 text-xs text-ink-soft">
+                <span>{formatPHP(stats.paid)} paid</span>
+                <span>{formatPHP(stats.remaining)} remaining</span>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap items-baseline justify-between gap-1 text-sm">
+          <span>
+            <strong className="block">Paid out this month</strong>
+            <span className="text-xs text-ink-soft">By payment date, for bills due any month</span>
+          </span>
+          <span className="tabular-nums">{formatPHP(paidOut)}</span>
         </div>
       </section>
       {stale && !stats.month.length && services.length > 0 && (
@@ -261,7 +293,7 @@ export function Subscriptions({
       )}
       {services.length > 0 && (
         <div className="flex flex-wrap gap-1" aria-label="Filter subscriptions" role="group">
-          {filters.map((f) => (
+          {offered.map((f) => (
             <button
               className="min-h-11 flex-auto rounded-xl px-2 text-sm text-ink-soft aria-pressed:bg-raised aria-pressed:text-accent aria-pressed:font-semibold"
               key={f}
@@ -280,7 +312,7 @@ export function Subscriptions({
             : 'Add your first subscription to track renewals and set money aside.'}
         </p>
       )}
-      {['Due soon', 'Coming up', 'Paid this month', 'Paused', 'Canceled'].map((group) => {
+      {['Due soon', 'Coming up', 'Paid this month', 'Stopped', 'Canceled'].map((group) => {
         const groupItems = visible.filter((s) => s.group === group)
         if (!groupItems.length) return null
         return (
@@ -291,7 +323,7 @@ export function Subscriptions({
                 <span className="font-normal text-ink-soft"> · Overdue and next 7 days</span>
               )}
             </h2>
-            {groupItems.map(({ d, next, paid }) => {
+            {groupItems.map(({ d, change, next, paid }) => {
               const pref = preferences[d.schedule_id] ?? defaultSubscriptionPreference
               const a = next && !stale ? snapshot.check(next) : null
               const gap = a ? Math.max(a.accountShortfall, a.budgetShortfall) : 0
@@ -317,8 +349,9 @@ export function Subscriptions({
                     <span className="block">
                       {getMoneyTypeLabel(next?.definition.money_type ?? d.money_type)} ·{' '}
                       {d.cycle ?? 'monthly'}
-                      {d.state !== 'active' ? ' · ' + d.state : ''}
+                      {d.state !== 'active' ? ' · ' + stateLabel(d.state) : ''}
                     </span>
+                    {change && <span className="block text-ink">{changeLabel(d, change)}</span>}
                     {next && (
                       <span className={next.occurrence.due_on < today ? 'block text-neg' : 'block'}>
                         {shortDate(next.occurrence.due_on)} ·{' '}

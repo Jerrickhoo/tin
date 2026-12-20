@@ -10,7 +10,14 @@ import { localDb, openForUser, setFinancialCapability, wipeLocalDb } from '../..
 import { addIncome } from '../../db/entries'
 import { saveScheduleEvents, scheduleBase } from '../../db/schedules'
 import { scheduleEvents } from '../../lib/schedules'
-import { manilaDayKey, manilaMonthKey, nextMonthKey } from '../../lib/dates'
+import {
+  manilaDayKey,
+  manilaMonthKey,
+  monthLabel,
+  nextMonthKey,
+  shiftDayKey,
+} from '../../lib/dates'
+import { projectSchedules } from '../../lib/schedules'
 const { now } = vi.hoisted(() => ({ now: new Date() }))
 vi.mock('../../lib/reporting-clock', () => ({ useReportingClock: () => now }))
 const env = {
@@ -174,8 +181,7 @@ it('keeps finite obligations visible without subscription pause, cancel or skip 
   await definition('installment')
   open()
   const section = await screen.findByRole('region', { name: 'Phone' })
-  expect(within(section).queryByRole('button', { name: 'Pause' })).toBeNull()
-  expect(within(section).queryByRole('button', { name: 'Cancel unpaid items' })).toBeNull()
+  expect(within(section).queryByRole('button', { name: 'Stop renewals' })).toBeNull()
   fireEvent.click(section.querySelector('summary')!)
   expect(
     within(section.querySelector('details')!).getByRole('button', { name: 'Confirm payment' }),
@@ -193,7 +199,7 @@ it('leads with the next subscription even when it starts beyond next month', asy
   expect(await (await localDb()).entries.count()).toBe(1)
 })
 
-it('creates a weekly subscription with its first reservation in one review, then filters and pauses tracking', async () => {
+it('creates a weekly subscription with its first reservation in one review, then stops it and filters', async () => {
   open()
   fireEvent.click(await screen.findByRole('link', { name: /Subscriptions/ }))
   fireEvent.click(screen.getByRole('button', { name: /Add subscription/ }))
@@ -214,10 +220,54 @@ it('creates a weekly subscription with its first reservation in one review, then
   ])
   expect(await db.entries.count()).toBe(1)
   fireEvent.click(card)
-  fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Stop renewals' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm reviewed change' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  fireEvent.click(screen.getByRole('button', { name: 'Paused' }))
-  expect(await screen.findByRole('button', { name: /Streaming.*paused/ })).toBeTruthy()
+  const month = monthLabel(nextMonthKey(manilaMonthKey(now)))
+  // Wait for the refreshed card. The old one is still there for a moment.
+  const stopping = new RegExp(`Streaming.*Stops ${month}.*Reserved`)
+  expect(await screen.findByRole('button', { name: stopping })).toBeTruthy()
+  // It is still active this month, so nothing is listed as stopped yet.
+  fireEvent.click(screen.getByRole('button', { name: 'Stopped' }))
+  expect(await screen.findByText('No subscriptions match this filter.')).toBeTruthy()
   expect(await db.entries.count()).toBe(1)
+})
+
+it('keeps every unpaid bill when renewals stop, except the ones ticked as no longer owed', async () => {
+  const firstOfMonth = manilaMonthKey(now) + '-01'
+  const lastMonth = shiftDayKey(firstOfMonth, -1).slice(0, 7) + '-01'
+  await definition('subscription', lastMonth)
+  open()
+  fireEvent.click(await screen.findByRole('link', { name: /Subscriptions/ }))
+  const bills = async () => {
+    const db = await localDb()
+    return projectSchedules(await db.entries.toArray(), await db.audit.toArray(), now).map((i) => [
+      i.occurrence.due_on,
+      i.status,
+    ])
+  }
+  const stop = async (tick: boolean) => {
+    fireEvent.click(await screen.findByRole('button', { name: /Music/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop renewals' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Stop renewals?' })
+    const owed = within(sheet).getAllByRole('checkbox', {
+      name: /No longer owed/,
+    }) as HTMLInputElement[]
+    expect(owed.map((box) => box.checked)).toEqual([false, false])
+    if (tick) fireEvent.click(owed[1])
+    return sheet
+  }
+  // Going back after ticking changes nothing, and the tick is not remembered.
+  fireEvent.click(within(await stop(true)).getByRole('button', { name: 'Back to draft' }))
+  expect((await bills()).slice(0, 2).every(([, status]) => status !== 'skipped')).toBe(true)
+  fireEvent.click(await screen.findByRole('button', { name: 'Close subscription' }))
+  fireEvent.click(within(await stop(true)).getByRole('button', { name: 'Confirm reviewed change' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(await bills()).toEqual([
+    [lastMonth, 'overdue'],
+    [firstOfMonth, 'skipped'],
+  ])
+  fireEvent.click(await screen.findByRole('button', { name: /Music/ }))
+  expect(await screen.findByRole('button', { name: 'Restart renewals' })).toBeTruthy()
+  expect(await (await localDb()).entries.count()).toBe(1)
 })

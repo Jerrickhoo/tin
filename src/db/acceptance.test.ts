@@ -12,24 +12,44 @@ import {
   setFinancialCapability,
   wipeLocalDb,
 } from './dexie'
-import { addExpense, addIncome, voidGroup } from './entries'
-import { addAccountTransfer, addObligation, addRecovery, changeFinancialStatus } from './financial'
+import {
+  addExpense,
+  addIncome,
+  addOpeningBalances,
+  openingTotals,
+  unvoidGroup,
+  voidGroup,
+} from './entries'
+import {
+  addAccountTransfer,
+  addObligation,
+  addRecovery,
+  changeFinancialStatus,
+  commitFinancial,
+} from './financial'
 import { discardDraft, draftPath, prepareDraft, recordDraft } from './draft'
 import { assignmentFor, saveBudgetEvent } from './budget'
 import { goalEventBase, purchaseFromGoal, saveGoalEvents } from './goals'
 import { commitDrafts, prepareDrafts } from './import'
 import { drainOutbox } from './outbox'
 import { applyRestore, planRestoreFromBundle } from './restore'
-import { prepareReservation, saveScheduleEvents, scheduleBase } from './schedules'
+import {
+  prepareReservation,
+  prepareResolution,
+  prepareSchedulePayment,
+  saveScheduleEvents,
+  scheduleBase,
+} from './schedules'
 import { supabase } from './supabase'
 import { getSyncSnapshot, syncNow } from './sync'
 import { assignedMonths, budgetHeads, envelopeAvailability } from '../lib/budget'
-import { dateOnlyInstant, manilaDayKey, nextMonthKey } from '../lib/dates'
+import { dateOnlyInstant, manilaDayKey, nextMonthKey, shiftDayKey } from '../lib/dates'
 import { entriesToJson } from '../lib/export'
 import { canonicalJson, outstandingCentavos, projectFinancial } from '../lib/financial'
 import { projectGoals } from '../lib/goals'
 import { rowsToStatementRows, type ColumnMapping } from '../lib/import-parse'
 import { summarizeMoneyTypeTotals } from '../lib/money-type'
+import { defaultReminderPreferences, reminderCandidates } from '../lib/reminders'
 import { isBlocked, parseBundle } from '../lib/restore'
 import { currentFunds } from '../lib/review'
 import { scheduleFunds } from '../lib/schedule-operations'
@@ -394,6 +414,106 @@ describe('shared funding', () => {
     expect(backed).toEqual({ '27': 30000, '28': 5000 })
     expect((await envelope(W)).shortfall).toBe(25000)
     await agree()
+  })
+})
+
+describe('stopping a subscription', () => {
+  it('keeps overdue, partly paid and held bills until each one is settled', async () => {
+    await income(20000) // 2,000 to Wants
+    const month = today().slice(0, 7)
+    const back = (m: string) => shiftDayKey(m + '-01', -1).slice(0, 7)
+    const id = uuid()
+    const plan: ScheduleDefinition = {
+      ...scheduleBase(`schedule:${id}`),
+      type: 'schedule',
+      schedule_id: id,
+      name: 'Music',
+      kind: 'subscription',
+      envelope_id: W,
+      category_id: bills.id,
+      money_type: 'online',
+      start_on: back(back(month)) + '-01',
+      day: 1,
+      effective_month: back(back(month)),
+      state: 'active',
+      amounts: [30000],
+      fees: [0],
+      purchase_reviewed: false,
+      legacy_template_id: null,
+      cutover_on: null,
+    }
+    await saveScheduleEvents([plan])
+    const due = async () => {
+      const { rows, audit } = await ledger()
+      return projectSchedules(rows, audit, new Date())
+    }
+    const pay = async (index: number, pesos: number) => {
+      const op = await prepareSchedulePayment(
+        [{ item: (await due())[index], amount: pesos * 100 }],
+        'online',
+        now(),
+      )
+      await commitFinancial(op)
+    }
+    await pay(0, 300)
+    await saveScheduleEvents(await prepareReservation((await due())[1], 30000))
+    await pay(2, 100)
+    const spent = (await totals()).netSpendingCentavos
+    await saveScheduleEvents([
+      {
+        ...plan,
+        ...scheduleBase(plan.key, plan.id),
+        state: 'paused',
+        effective_month: nextMonthKey(month),
+      },
+    ])
+    expect((await due()).map((i) => [i.status, i.remaining, i.reserved])).toEqual([
+      ['paid', 0, 0],
+      ['overdue', 30000, 30000],
+      ['partial', 20000, 0],
+    ])
+    expect((await envelope(W)).reserved).toBe(30000)
+    const { rows, audit } = await ledger()
+    expect(
+      reminderCandidates(rows, [], audit, new Date(), defaultReminderPreferences()),
+    ).toHaveLength(2)
+    await agree()
+    // The held bill can still be paid. The other is let go without moving money.
+    await pay(1, 300)
+    await saveScheduleEvents(await prepareResolution((await due())[2], 'skipped'))
+    expect((await due()).map((i) => i.status)).toEqual(['paid', 'paid', 'skipped'])
+    expect((await envelope(W)).reserved ?? 0).toBe(0)
+    expect((await totals()).netSpendingCentavos).toBe(spent + 30000)
+    await agree()
+  })
+})
+
+describe('opening balances', () => {
+  it('records, voids and brings back a split wallet as one entry', async () => {
+    const group = (await addOpeningBalances([
+      { envelopeId: N, amountCentavos: 200000, moneyType: 'reallife' },
+      { envelopeId: N, amountCentavos: 100000, moneyType: 'online' },
+      { envelopeId: S, amountCentavos: 200000, moneyType: 'online' },
+      { envelopeId: W, amountCentavos: 0, moneyType: 'online' },
+    ]))!
+    const split = { online: 300000, reallife: 200000, untagged: 0 }
+    expect(await accounts()).toEqual(split)
+    expect((await totals()).incomeCentavos).toBe(0)
+    await agree()
+    const bundle = await backup()
+    await voidGroup(group, 'Counted wrong')
+    expect(await accounts()).toEqual({ online: 0, reallife: 0, untagged: 0 })
+    await agree()
+    await unvoidGroup(group)
+    expect(await openingTotals()).toEqual(split)
+    await agree()
+    if (onServer) return // IDs are global on the server, so a copy cannot share it.
+    await wipeLocalDb()
+    await newAccount()
+    await applyRestore(await planRestoreFromBundle(bundle))
+    expect(await accounts()).toEqual(split)
+    expect(await openingTotals()).toEqual(split)
+    expect((await envelope(N)).balance).toBe(300000)
   })
 })
 

@@ -16,10 +16,18 @@ import {
   type Envelope,
 } from '../../db/entries'
 import { fromManilaInput, manilaDayKey, monthLabel, shiftDayKey } from '../../lib/dates'
-import { groupChains, type EntryKind, type EntryRow, type LedgerGroup } from '../../lib/groups'
+import { groupChains, type EntryRow, type LedgerGroup } from '../../lib/groups'
 import { useReportingClock, useWeekStart } from '../../lib/reporting-clock'
 import { manilaWeekStart, type WeekStart } from '../../lib/dates'
-import { filterGroups, isQueryActive, totalsFor, type LedgerQuery } from '../../lib/ledger-filter'
+import {
+  filterGroups,
+  isQueryActive,
+  legsIn,
+  MOVEMENT_TYPES,
+  totalsFor,
+  type LedgerQuery,
+  type MovementType,
+} from '../../lib/ledger-filter'
 import { formatPHP } from '../../lib/money'
 import { getMoneyTypeLabel, groupMoneyType, summarizeMoneyTypeTotals } from '../../lib/money-type'
 import {
@@ -46,13 +54,6 @@ const manilaDate = new Intl.DateTimeFormat('en-PH', {
   day: 'numeric',
   year: 'numeric',
 })
-
-const KIND_LABELS: { kind: EntryKind; label: string }[] = [
-  { kind: 'expense', label: 'Expenses' },
-  { kind: 'income', label: 'Income' },
-  { kind: 'transfer', label: 'Transfers' },
-  { kind: 'adjustment', label: 'Adjustments' },
-]
 
 function dayLabel(dayKey: string): string {
   const now = new Date()
@@ -165,7 +166,7 @@ export function History() {
   const [envelopeIds, setEnvelopeIds] = useState<string[]>(() =>
     incomingIds(location.state, 'envelopeIds'),
   )
-  const [kinds, setKinds] = useState<EntryKind[]>([])
+  const [types, setTypes] = useState<MovementType[]>([])
   const incomingDate = (key: string): string | null => {
     const value = location.state?.[key]
     return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && fromManilaInput(value)
@@ -199,7 +200,7 @@ export function History() {
   const [audit, setAudit] = useState<LedgerAudit[]>([])
   const [outstanding, setOutstanding] = useState<Record<string, number>>({})
 
-  const query: LedgerQuery = { text, categoryIds, envelopeIds, kinds, from, to }
+  const query: LedgerQuery = { text, categoryIds, envelopeIds, types, from, to }
   // A date bound counts, which is what makes the whole ledger get read rather
   // than the loaded page: "last month" over the newest 200 rows would answer a
   // question about last month with whatever happened to be in memory.
@@ -279,7 +280,7 @@ export function History() {
     () => new Map(matchedChains.map((chain) => [chain.head.groupId, chain.previous])),
     [matchedChains],
   )
-  const totals = useMemo(() => totalsFor(effective), [effective])
+  const totals = useMemo(() => totalsFor(effective, envelopeIds), [effective, envelopeIds])
   // Over the MATCHED groups, not the whole ledger. These render inside the same
   // sentence as the entry count and the spend total, both of which describe the
   // filter — so reading the money types off `rows` made one line state three
@@ -287,8 +288,8 @@ export function History() {
   // Food and it said "3 entries · Online ₱42,000", where the ₱42,000 was every
   // online peso on the ledger.
   const moneyTotals = useMemo(
-    () => summarizeMoneyTypeTotals(effective.flatMap((group) => group.legs)),
-    [effective],
+    () => summarizeMoneyTypeTotals(effective.flatMap((group) => legsIn(group, envelopeIds))),
+    [effective, envelopeIds],
   )
 
   const days = useMemo(() => {
@@ -299,8 +300,8 @@ export function History() {
       if (list) list.push(g)
       else byDay.set(key, [g])
     }
-    // A day's net, so scrolling answers "was this a bad day?" without adding up
-    // cards by eye. Transfers net to zero inside a day and voided groups are
+    // Earned less spent for the day, so scrolling answers "was this a bad day?"
+    // without adding up cards by eye. Transfers net to zero inside a day and voided groups are
     // already excluded from balances — both stay out of the number. While a
     // filter is on this is the net of what is SHOWN, which is the useful
     // reading ("what did Food cost me that day") and is why the result bar
@@ -309,12 +310,12 @@ export function History() {
       const projection = projectFinancial(
         list
           .filter((group) => !group.voided && matchedIds.has(group.groupId))
-          .flatMap((group) => group.legs),
+          .flatMap((group) => legsIn(group, envelopeIds)),
       )
       const net = sumCentavos([projection.incomeCentavos, -projection.netSpendingCentavos])
       return { key, groups: list, net }
     })
-  }, [matchedChains, matchedIds])
+  }, [matchedChains, matchedIds, envelopeIds])
 
   /**
    * Which day sections open a new month, and whether to say so at all.
@@ -349,11 +350,24 @@ export function History() {
     [categories],
   )
 
+  const shareName =
+    envelopeIds.length === 1
+      ? (envelopes.get(envelopeIds[0])?.name ?? 'this envelope')
+      : 'the chosen envelopes'
+
+  /** What the chosen envelope got or gave, when the entry reaches beyond it. */
+  function shareOf(group: LedgerGroup): string | undefined {
+    const legs = legsIn(group, envelopeIds)
+    if (legs.length === 0 || legs.length === group.legs.length) return undefined
+    const name = envelopeIds.length === 1 ? shareName : 'Chosen envelopes'
+    return `${name} share ${formatPHP(sumCentavos(legs.map((leg) => leg.amount_centavos)))}`
+  }
+
   function clearFilters() {
     setText('')
     setCategoryIds([])
     setEnvelopeIds([])
-    setKinds([])
+    setTypes([])
     setFrom(null)
     setTo(null)
   }
@@ -494,7 +508,7 @@ export function History() {
   // `to` separately would badge "Filter · 2" for a single tap on "7 days".
   const periodLabel = from === to ? from : `${from ?? 'Beginning'} to ${to ?? 'latest'}`
   const filterCount =
-    categoryIds.length + envelopeIds.length + kinds.length + (from !== null || to !== null ? 1 : 0)
+    categoryIds.length + envelopeIds.length + types.length + (from !== null || to !== null ? 1 : 0)
   const activePreset = DATE_PRESETS.find((preset) => {
     const range = preset.range(today, weekStart)
     return range.from === from && range.to === to
@@ -699,13 +713,13 @@ export function History() {
         {filtersOpen && (
           <div className="card flex flex-col gap-3 px-3.5 py-3">
             <div>
-              <p className="mb-2 text-xs text-ink-mute">Kind</p>
+              <p className="mb-2 text-xs text-ink-mute">Type</p>
               <div className="flex flex-wrap gap-1.5">
-                {KIND_LABELS.map(({ kind, label }) => (
+                {MOVEMENT_TYPES.map(({ type, label }) => (
                   <Chip
-                    key={kind}
-                    selected={kinds.includes(kind)}
-                    onClick={() => setKinds((k) => toggle(k, kind))}
+                    key={type}
+                    selected={types.includes(type)}
+                    onClick={() => setTypes((t) => toggle(t, type))}
                   >
                     {label}
                   </Chip>
@@ -824,11 +838,11 @@ export function History() {
               {text.trim() !== '' && (
                 <RemoveFilter label={`Search: ${text}`} onRemove={() => setText('')} />
               )}
-              {kinds.map((kind) => (
+              {types.map((type) => (
                 <RemoveFilter
-                  key={kind}
-                  label={KIND_LABELS.find((item) => item.kind === kind)!.label}
-                  onRemove={() => setKinds((items) => items.filter((item) => item !== kind))}
+                  key={type}
+                  label={MOVEMENT_TYPES.find((item) => item.type === type)!.label}
+                  onRemove={() => setTypes((items) => items.filter((item) => item !== type))}
                 />
               ))}
               {envelopeIds.map((id) => (
@@ -891,6 +905,11 @@ export function History() {
                       : 'All entries'}
                   {periodLabel && ' · ' + periodLabel} · Manila dates
                 </p>
+                {envelopeIds.length > 0 && (
+                  <p className="mt-1 text-xs text-ink-mute">
+                    Amounts count only {shareName}'s share of each entry.
+                  </p>
+                )}
                 <div className="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 tabular-nums">
                   {(
                     [
@@ -996,14 +1015,14 @@ export function History() {
               while the pill is on screen and clears it when it goes away. */}
           <div
             style={{ top: 'var(--sticky-top, 0px)' }}
-            className="sticky z-10 flex items-baseline justify-between border-b border-line bg-base py-1.5"
+            className="sticky z-10 flex items-baseline justify-between gap-3 border-b border-line bg-base py-1.5"
           >
             <h2 className="text-sm font-semibold text-ink-soft">{dayLabel(key)}</h2>
             {groups.length > 1 && net !== 0 && (
               <span
-                className={`text-xs tabular-nums ${net < 0 ? 'text-neg' : 'text-pos'} opacity-80`}
+                className={`text-right text-xs tabular-nums ${net < 0 ? 'text-neg' : 'text-pos'}`}
               >
-                {net > 0 ? '+' : ''}
+                <span className="text-ink-soft">Earned less spent</span> {net > 0 ? '+' : ''}
                 {formatPHP(net)}
               </span>
             )}
@@ -1029,6 +1048,7 @@ export function History() {
                   group={group}
                   envelopes={envelopes}
                   categories={categories}
+                  share={shareOf(group)}
                   expanded={expandedId === group.groupId}
                   onToggle={() =>
                     setExpandedId(expandedId === group.groupId ? null : group.groupId)
@@ -1149,6 +1169,7 @@ function GroupCard({
   auditOnly = false,
   onFinancial,
   audit = [],
+  share,
 }: {
   group: LedgerGroup
   envelopes: Map<string, Envelope>
@@ -1161,6 +1182,8 @@ function GroupCard({
   auditOnly?: boolean
   onFinancial?: (request: FinancialSheetRequest) => void
   audit?: LedgerAudit[]
+  /** the filtered envelope's part of this entry */
+  share?: string
 }) {
   const [reason, setReason] = useState('')
   const [voidOpen, setVoidOpen] = useState(false)
@@ -1190,7 +1213,10 @@ function GroupCard({
     tint = env?.color ?? '#AFA7C2'
   } else if (group.kind === 'income') {
     title = 'Income'
-    subtitle = `split across ${group.legs.length} envelopes`
+    subtitle =
+      group.legs.length === 1
+        ? (envelopes.get(leg0.envelope_id)?.name ?? '')
+        : `split across ${group.legs.length} envelopes`
     amountClass = 'text-pos'
     amountText = `+${amountText}`
     glyph = '↓'
@@ -1203,7 +1229,8 @@ function GroupCard({
     tint = '#B49BF5'
   } else {
     title = group.note === OPENING_BALANCE_NOTE ? OPENING_BALANCE_NOTE : 'Adjustment'
-    subtitle = `${group.legs.length} envelope${group.legs.length > 1 ? 's' : ''}`
+    const count = new Set(group.legs.map((leg) => leg.envelope_id)).size
+    subtitle = `${count} envelope${count > 1 ? 's' : ''}`
     amountClass = group.totalCentavos < 0 ? 'text-neg' : 'text-ink-soft'
     if (group.totalCentavos > 0) amountText = `+${amountText}`
     glyph = '⚖'
@@ -1251,6 +1278,7 @@ function GroupCard({
               {subtitle}
               {group.note && group.kind !== 'adjustment' ? ` · ${group.note}` : ''}
             </p>
+            {share && <p className="text-xs font-semibold tabular-nums text-ink-soft">{share}</p>}
           </div>
           <div className="flex max-w-full flex-col-reverse items-end gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
             {group.legs.some((leg) => leg.money_type === 'online') && (
@@ -1269,7 +1297,11 @@ function GroupCard({
           <div className="flex flex-col gap-1">
             {group.legs.map((leg) => (
               <div key={leg.id} className="flex justify-between text-ink-soft">
-                <span>{envelopes.get(leg.envelope_id)?.name ?? leg.envelope_id}</span>
+                <span>
+                  {envelopes.get(leg.envelope_id)?.name ?? leg.envelope_id}
+                  {group.kind === 'adjustment' &&
+                    ` · ${leg.money_type ? getMoneyTypeLabel(leg.money_type) : 'Not tagged'}`}
+                </span>
                 <span className="tabular-nums">{formatPHP(leg.amount_centavos)}</span>
               </div>
             ))}

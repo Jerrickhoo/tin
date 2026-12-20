@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
@@ -229,6 +229,25 @@ it('captions and paces the Needs bar, and leaves the Wants and Savings bars bare
     expect(bare.querySelector('.meter-pace')).toBeNull()
     expect(bare.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(label)
   }
+  // Renaming changes the name and nothing else on any card.
+  const text = async (name: string) => (await card(name)).textContent!.split(name).join('')
+  const before = [await text('Needs'), await text('Wants'), await text('Savings')]
+  await db.envelopes.update('needs', { name: 'Kailangan' })
+  await db.envelopes.update('wants', { name: 'Luho' })
+  await db.envelopes.update('reserve', { name: 'Ipon' })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture' }))
+  expect([await text('Kailangan'), await text('Luho'), await text('Ipon')]).toEqual(before)
+  expect((await card('Kailangan')).querySelector('.meter-pace')).not.toBeNull()
+  expect((await card('Luho')).querySelector('.meter-pace')).toBeNull()
+
+  // A choice belongs to the envelope too, and is remembered.
+  fireEvent.click(screen.getByRole('button', { name: 'Luho details' }))
+  fireEvent.click(within(await card('Luho')).getByRole('button', { name: 'Show pace' }))
+  expect((await card('Luho')).querySelector('.meter-pace')).not.toBeNull()
+  await db.envelopes.update('wants', { name: 'Gusto' })
+  cleanup()
+  open()
+  expect((await card('Gusto')).querySelector('.meter-pace')).not.toBeNull()
 })
 it('says how far over pace an envelope is', async () => {
   const db = await localDb()

@@ -36,11 +36,9 @@ export function isRequiredMoneyTypeSelected(type: MoneyType | null | undefined):
 /**
  * The money type of a whole group, or null if its legs do not agree on one.
  *
- * Every writer now tags all legs of a group identically — a transfer's two legs
- * must, or the pair stops cancelling — so in practice this reads the first leg.
- * It refuses to guess on a mixed group rather than picking a leg, because a
- * disagreement is either pre-fix data or a bug, and neither deserves to be
- * resolved silently into a number the user will read as fact.
+ * Some entries cover both accounts on purpose, such as a transfer between them
+ * or opening balances split between Cash and Online. Those return null rather
+ * than naming one account for money that sits in two.
  */
 export function groupMoneyType(
   legs: readonly { money_type?: MoneyType | null }[],

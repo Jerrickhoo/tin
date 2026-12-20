@@ -216,7 +216,7 @@ function OpeningBalancesCard() {
         </span>
         <span className="mt-1 text-sm text-ink-soft">
           {recorded
-            ? 'Recorded. Opening it again adds a second set.'
+            ? 'Recorded. Add another account or correct a balance.'
             : 'Records starting amounts as adjustments.'}
         </span>
       </button>

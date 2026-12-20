@@ -490,6 +490,63 @@ export async function checkSchedulesSql(db) {
       ]),
     )
   }
+  // Stopping renewals keeps what is already owed, its hold, and the right to pay it.
+  const stoppedId = randomUUID()
+  const running = {
+    ...definition,
+    ...base('schedule', 'schedule:' + stoppedId, {}),
+    schedule_id: stoppedId,
+    kind: 'subscription',
+    amounts: [1200],
+    fees: [0],
+    purchase_reviewed: false,
+  }
+  const billFor = (date) =>
+    base('occurrence', `due:${stoppedId}:${date.slice(0, 7)}`, {
+      schedule_id: stoppedId,
+      definition_id: running.id,
+      period: date.slice(0, 7),
+      due_on: date,
+      amount_centavos: 1200,
+      fee_centavos: 0,
+    })
+  const owed = billFor(due)
+  const hold = base('reservation', 'reservation:' + owed.key, {
+    occurrence_key: owed.key,
+    amount_centavos: 1200,
+  })
+  await call(command([], 200000))
+  const reservedNow = async () => {
+    await db.exec('reset role')
+    const sum = (await db.query('select public.schedule_reserved($1,$2) n', [uid, env])).rows[0].n
+    await db.exec('set role authenticated')
+    return Number(sum)
+  }
+  const reservedBefore = await reservedNow()
+  await call(command([running, owed, hold]))
+  await call(
+    command([
+      {
+        ...running,
+        ...base('schedule', running.key, {}, running.id),
+        effective_month: next,
+        state: 'paused',
+      },
+    ]),
+  )
+  assert.equal(await reservedNow(), reservedBefore + 1200)
+  passed++
+  await reject(command([billFor(next + '-01')]))
+  const settle = command([], -1200)
+  settle.schedule_events = [
+    base('payment', 'payment:' + settle.rows[0].group_id, {
+      purchase_chain_id: settle.rows[0].group_id,
+      allocations: [{ occurrence_key: owed.key, amount_centavos: 1200 }],
+    }),
+  ]
+  await call(settle)
+  assert.equal(await reservedNow(), reservedBefore)
+  passed++
   // Account reset includes all schedule history and preserved converted templates.
   const resetTables = [
     'entries',

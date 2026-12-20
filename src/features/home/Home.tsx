@@ -38,6 +38,7 @@ import {
 } from '../../lib/logging-streak'
 import { formatPHP } from '../../lib/money'
 import { DISMISSED_GAP_KEY, OPENING_SKIPPED_KEY } from '../../lib/local-keys'
+import { readPaceChoices, savePaceChoice, showsPace } from '../../lib/pace-preference'
 import { loggedDayCount, shouldOfferOpeningBalances } from '../../lib/onboarding'
 import {
   emptyMoneyTypeTotals,
@@ -1103,12 +1104,6 @@ function AllowanceCard({
 }
 
 /**
- * Envelopes that show a bare bar, with no pace mark and no caption. By name,
- * because envelopes have no type to go on; renaming one brings both back.
- */
-const BARE_BAR = new Set(['wants', 'savings'])
-
-/**
  * One envelope: what is left of this month's money, and whether it will last.
  *
  * The full bar is everything the envelope had to work with this month and the
@@ -1146,7 +1141,8 @@ function EnvelopeCard({
   const spendable = (pace?.hasSpending ?? false) || card.selectedSchedule === true
   const showRate = perDay > 0 && spendable
   const month = pace !== null && pace.setAsideCentavos > 0 ? pace : null
-  const bare = BARE_BAR.has(card.name.trim().toLowerCase())
+  const [choices, setChoices] = useState(readPaceChoices)
+  const bare = !showsPace(card, choices)
   // No mark on an envelope that is not being spent from (there is nothing to
   // pace), on a red one (the card already says so), while part of the balance is
   // held or reserved (that money would pass for being ahead), or against a typed
@@ -1294,6 +1290,17 @@ function EnvelopeCard({
           >
             Goals
           </Link>
+          <button
+            type="button"
+            aria-pressed={!bare}
+            className="press mt-1 ml-5 min-h-11 text-sm text-accent"
+            onClick={() => {
+              savePaceChoice(card.id, bare)
+              setChoices({ ...choices, [card.id]: bare })
+            }}
+          >
+            {bare ? 'Show pace' : 'Hide pace'}
+          </button>
         </>
       )}
     </article>

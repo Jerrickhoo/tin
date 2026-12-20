@@ -8,7 +8,15 @@ import {
   writeReminderPreferences,
   type SubscriptionPreference,
 } from '../../lib/reminders'
-import { isOutstanding, planPrice, costLabel, shortDate } from '../../lib/subscriptions'
+import {
+  changeLabel,
+  costLabel,
+  isOutstanding,
+  planPrice,
+  planTimeline,
+  shortDate,
+  stateLabel,
+} from '../../lib/subscriptions'
 import { useLedger, useToast } from '../../app-context'
 import { BottomSheet } from '../../components/BottomSheet'
 import { MoneyTypePicker } from '../../components/MoneyTypePicker'
@@ -28,6 +36,7 @@ import { getSyncSnapshot, subscribeSync } from '../../db/sync'
 import {
   manilaDayKey,
   manilaMonthKey,
+  monthLabel,
   nextMonthKey,
   shiftDayKey,
   fromManilaInput,
@@ -38,7 +47,11 @@ import type { FinancialOperation } from '../../lib/financial-operation'
 import { formatPHP, parseAmountToCentavos } from '../../lib/money'
 import { getMoneyTypeLabel, type MoneyType } from '../../lib/money-type'
 import { useReportingClock } from '../../lib/reporting-clock'
-import { scheduleFunds, projectAllocationOccurrences } from '../../lib/schedule-operations'
+import {
+  auditWithSchedules,
+  projectAllocationOccurrences,
+  scheduleFunds,
+} from '../../lib/schedule-operations'
 import {
   projectSchedules,
   occurrenceFor,
@@ -72,6 +85,8 @@ type Review = {
   operation?: FinancialOperation
   voidGroup?: string
   pref?: SubscriptionPreference
+  /** bills that stay due after renewals stop, unless the person says otherwise */
+  unpaid?: DueItem[]
 }
 
 export function Upcoming() {
@@ -95,6 +110,7 @@ export function Upcoming() {
     )
   const [payment, setPayment] = useState<DueItem[] | null>(null),
     [review, setReview] = useState<Review | null>(null),
+    [notOwed, setNotOwed] = useState<string[]>([]),
     [busy, setBusy] = useState(false),
     [legacy, setLegacy] = useState(false),
     [adding, setAdding] = useState(false),
@@ -147,7 +163,11 @@ export function Upcoming() {
       if (review.operation) await commitFinancial(review.operation)
       else if (review.voidGroup)
         await changeFinancialStatus(review.voidGroup, 'void', 'Voided from Upcoming')
-      else await saveScheduleEvents(review.events!)
+      else {
+        const released = (review.unpaid ?? []).filter((i) => notOwed.includes(i.occurrence.key))
+        const cleared = await Promise.all(released.map((i) => prepareResolution(i, 'skipped')))
+        await saveScheduleEvents([...cleared.flat(), ...review.events!])
+      }
       const plan = review.events?.[0]
       let saved = true
       if (plan?.type === 'schedule' && review.pref) {
@@ -209,23 +229,33 @@ export function Upcoming() {
     !!sync.lastError ||
     !sync.lastSyncedAt ||
     Math.max(expiredAt, now.getTime()) - sync.lastSyncedAt > 120000
-  function changeState(d: ScheduleDefinition, state: ScheduleDefinition['state']) {
+  function changeState(d: ScheduleDefinition, state: 'active' | 'paused') {
     const event = {
       ...d,
       ...scheduleBase(d.key, d.id),
       state,
       effective_month: [d.effective_month, nextMonthKey(manilaMonthKey(now))].sort().at(-1)!,
     }
+    const month = monthLabel(event.effective_month)
+    setNotOwed([])
+    if (state === 'active') {
+      setReview({
+        title: 'Restart renewals?',
+        description: `Renewals start again from ${month}. No bills are added for the time it was stopped.`,
+        events: [event],
+      })
+      return
+    }
     setReview({
-      title:
-        state === 'canceled'
-          ? 'Cancel tracking?'
-          : `${state === 'paused' ? 'Pause' : 'Resume'} schedule?`,
-      description:
-        state === 'canceled'
-          ? 'Cancel with the provider separately to stop charges. Tin will cancel all unpaid items, including overdue and partial bills, and release their reservations. Recorded payments stay in History.'
-          : `This applies from ${event.effective_month}. Existing due items and reservations stay available for review.`,
+      title: 'Stop renewals?',
+      description: `No new bills from ${month}. Cancel with the provider too, or they may keep charging you.`,
       events: [event],
+      unpaid: projectSchedules(
+        data!.rows,
+        auditWithSchedules(data!.audit, [event]),
+        now,
+        through,
+      ).filter((i) => i.definition.schedule_id === d.schedule_id && isOutstanding(i)),
     })
   }
   return (
@@ -258,8 +288,11 @@ export function Upcoming() {
               <strong className="block">Subscriptions</strong>
               <span className="text-sm text-ink-soft">
                 {
-                  definitions.filter((d) => d.kind === 'subscription' && d.state === 'active')
-                    .length
+                  definitions.filter(
+                    (d) =>
+                      d.kind === 'subscription' &&
+                      planTimeline(d, data.audit, now).plan.state === 'active',
+                  ).length
                 }{' '}
                 active · Review costs and renewals
               </span>
@@ -337,6 +370,7 @@ export function Upcoming() {
             paid = due.filter((i) => i.status === 'paid').length,
             partial = due.filter((i) => i.status === 'partial').length
           const service = d.kind === 'subscription'
+          const { plan, next: change } = planTimeline(d, data.audit, now)
           const pref = preferences.subscriptions[d.schedule_id] ?? defaultSubscriptionPreference
           const focus = linked ?? open[0]?.occurrence.key
           const content = (
@@ -361,12 +395,14 @@ export function Upcoming() {
               {service && (
                 <div className="space-y-1 text-sm text-ink-soft">
                   <p className="text-lg font-semibold text-ink">
-                    {formatPHP(planPrice(d))} · {d.cycle ?? 'monthly'} · {d.state}
+                    {formatPHP(planPrice(plan))} · {plan.cycle ?? 'monthly'} ·{' '}
+                    {stateLabel(plan.state)}
                   </p>
-                  <p>Estimated {costLabel(d)}</p>
+                  {change && <p className="font-semibold text-ink">{changeLabel(plan, change)}</p>}
+                  <p>Estimated {costLabel(plan)}</p>
                   <p>
-                    {getMoneyTypeLabel(d.money_type)} ·{' '}
-                    {data.categories.find((c) => c.id === d.category_id)?.name ??
+                    {getMoneyTypeLabel(plan.money_type)} ·{' '}
+                    {data.categories.find((c) => c.id === plan.category_id)?.name ??
                       'Archived category'}
                   </p>
                   <p>
@@ -410,17 +446,12 @@ export function Upcoming() {
                     Edit future terms
                   </button>
                   {d.kind === 'subscription' && (
-                    <>
-                      <button
-                        className={button}
-                        onClick={() => changeState(d, d.state === 'paused' ? 'active' : 'paused')}
-                      >
-                        {d.state === 'paused' ? 'Resume' : 'Pause'}
-                      </button>
-                      <button className={button} onClick={() => changeState(d, 'canceled')}>
-                        Cancel tracking
-                      </button>
-                    </>
+                    <button
+                      className={button}
+                      onClick={() => changeState(d, d.state === 'paused' ? 'active' : 'paused')}
+                    >
+                      {d.state === 'paused' ? 'Restart renewals' : 'Stop renewals'}
+                    </button>
                   )}
                   {d.kind === 'installment' && open.length > 0 && (
                     <button className={button} onClick={() => setPayment(open)}>
@@ -781,6 +812,38 @@ export function Upcoming() {
           <div className="space-y-4">
             <h2 className="font-semibold">{review.title}</h2>
             <p>{review.description}</p>
+            {!!review.unpaid?.length && (
+              <fieldset className="space-y-1">
+                <legend className="font-semibold">These bills stay due</legend>
+                <p className="text-sm text-ink-soft">
+                  Tick one only if you no longer owe it. Any money set aside for it becomes free.
+                </p>
+                {review.unpaid.map((i) => (
+                  <label
+                    className="flex min-h-11 items-center gap-3 text-sm tabular-nums"
+                    key={i.occurrence.key}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={notOwed.includes(i.occurrence.key)}
+                      onChange={(e) =>
+                        setNotOwed(
+                          e.target.checked
+                            ? [...notOwed, i.occurrence.key]
+                            : notOwed.filter((key) => key !== i.occurrence.key),
+                        )
+                      }
+                    />
+                    <span>
+                      No longer owed · {shortDate(i.occurrence.due_on)} · {formatPHP(i.remaining)}
+                      {i.paid > 0 && ` left, ${formatPHP(i.paid)} already paid`}
+                      {i.reserved > 0 && ` · ${formatPHP(i.reserved)} set aside`}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
             <button
               className={`${button} w-full bg-accent text-on-accent`}
               disabled={busy}

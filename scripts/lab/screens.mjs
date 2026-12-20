@@ -86,6 +86,51 @@ async function openExpense(page, amount, account = 'Online') {
   return sheet
 }
 
+/** Send one command as the signed-in person, the way the app does. */
+async function command(page, u, op) {
+  const refusal = await page.evaluate(
+    async ({ api, owner, op }) => {
+      const token = JSON.parse(
+        localStorage.getItem(
+          Object.keys(localStorage).find((k) => k.startsWith('sb-') && k.endsWith('auth-token')),
+        ),
+      ).access_token
+      const reply = await fetch(api + '/rest/v1/rpc/apply_financial_operation', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          apikey: 'offline-synthetic',
+          authorization: 'Bearer ' + token,
+          'x-tin-owner': owner,
+          'x-tin-generation': '0',
+          'x-client-info': 'tin-ledger/2',
+          'x-tin-goals': '1',
+          'x-tin-schedules': '1',
+        },
+        body: JSON.stringify({ p_operation: op }),
+      })
+      return reply.ok ? '' : await reply.text()
+    },
+    { api: `http://127.0.0.1:${API}`, owner: u.id, op },
+  )
+  if (refusal) throw new Error('setup refused: ' + refusal.replace(/\s+/g, ' ').slice(0, 300))
+}
+const saveEvents = (page, u, events) =>
+  command(page, u, {
+    id: randomUUID(),
+    action: 'post',
+    recorded_at: new Date().toISOString(),
+    rows: [],
+    schedule_events: events,
+  })
+const envelopeId = async (u, name) =>
+  (await db.admin('select id from public.envelopes where user_id=$1 and name=$2', [u.id, name]))[0]
+    .id
+const fits = (page) =>
+  page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+const shot = (page, name) =>
+  page.screenshot({ path: fileURLToPath(new URL(name + '.png', out)), fullPage: true })
+const small = { viewport: { width: 320, height: 800 } }
 const notesOut = []
 const scenarios = {
   // 45 pesos at 09:00 after choosing today again, then a noon entry and midnight.
@@ -825,47 +870,7 @@ const scenarios = {
     const games = (
       await db.admin("select id from public.categories where user_id=$1 and name='Games'", [u.id])
     )[0].id
-    const send = async (events) => {
-      const refusal = await page.evaluate(
-        async ({ api, owner, op }) => {
-          const token = JSON.parse(
-            localStorage.getItem(
-              Object.keys(localStorage).find(
-                (k) => k.startsWith('sb-') && k.endsWith('auth-token'),
-              ),
-            ),
-          ).access_token
-          const reply = await fetch(api + '/rest/v1/rpc/apply_financial_operation', {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              apikey: 'offline-synthetic',
-              authorization: 'Bearer ' + token,
-              'x-tin-owner': owner,
-              'x-tin-generation': '0',
-              'x-client-info': 'tin-ledger/2',
-              'x-tin-goals': '1',
-              'x-tin-schedules': '1',
-            },
-            body: JSON.stringify({ p_operation: op }),
-          })
-          return reply.ok ? '' : await reply.text()
-        },
-        {
-          api: `http://127.0.0.1:${API}`,
-          owner: u.id,
-          op: {
-            id: randomUUID(),
-            action: 'post',
-            recorded_at: new Date().toISOString(),
-            rows: [],
-            schedule_events: events,
-          },
-        },
-      )
-      if (refusal)
-        throw new Error('bill setup refused: ' + refusal.replace(/\s+/g, ' ').slice(0, 300))
-    }
+    const send = (events) => saveEvents(page, u, events)
     for (const [name, day] of [
       ['Later bill', last],
       ['Sooner bill', last - 1],
@@ -994,7 +999,323 @@ const scenarios = {
       covered,
     )
   },
+  // Filters follow what money was for, and an envelope shows its own share.
+  async meaning({ open, check }) {
+    const u = await account('meaning')
+    const { page } = await open('meaning', small)
+    await enter(page, u)
+    const ids = {}
+    for (const name of ['Needs', 'Savings', 'Wants']) ids[name] = await envelopeId(u, name)
+    for (const [intent, legs, more] of [
+      ['ordinary_income', { Needs: 2100000, Savings: 600000, Wants: 300000 }],
+      ['merchant_refund', { Needs: 8000 }, { origin_unknown: true }],
+      ['borrow_principal', { Needs: 250000 }],
+    ]) {
+      const id = randomUUID(),
+        group = randomUUID(),
+        at = new Date().toISOString()
+      await command(page, u, {
+        id,
+        action: 'post',
+        recorded_at: at,
+        rows: Object.entries(legs).map(([name, centavos]) => ({
+          id: randomUUID(),
+          group_id: group,
+          kind: 'income',
+          envelope_id: ids[name],
+          category_id: null,
+          amount_centavos: centavos,
+          note: null,
+          money_type: 'online',
+          occurred_at: at,
+          voided_at: null,
+          void_reason: null,
+          financial: {
+            version: 1,
+            intent,
+            operation_id: id,
+            recorded_at: at,
+            chain_id: group,
+            ...more,
+          },
+        })),
+      })
+    }
+    await page.goto(BASE + '/history')
+    await page.getByText('Refund', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /^Filter/ }).click()
+    const chip = (name) => page.getByRole('button', { name, exact: true })
+    const counted = async (name) => {
+      await chip(name).click()
+      const text = await until(
+        name,
+        () => page.getByRole('region', { name: 'Results' }).textContent(),
+        (t) => /All matching entries/.test(t),
+      )
+      await chip(name).click()
+      return text.match(/\.\d\d(\d+) records?/)[1] + ' / ' + text.match(/Income (₱[\d,.]+)/)[1]
+    }
+    const seen = {}
+    for (const name of ['Income', 'Returns', 'Loans and repayments'])
+      seen[name] = await counted(name)
+    check(
+      'the refund and loan are not under Income',
+      seen.Income === '1 / ₱30,000.00' &&
+        seen.Returns === '1 / ₱0.00' &&
+        seen['Loans and repayments'] === '1 / ₱0.00',
+      seen,
+    )
+    await chip('Needs').click()
+    const text = await until(
+      'share',
+      () => body(page),
+      (t) => t.includes('Needs share ₱21,000.00'),
+    ).catch(() => body(page))
+    check(
+      'Needs shows 21,000 of the whole 30,000',
+      text.includes('Needs share ₱21,000.00') && text.includes('+₱30,000.00'),
+      text.slice(0, 600),
+    )
+    check('the daily figure is named', text.includes('Earned less spent +₱21,080.00'))
+    check('fits a 320 pixel screen', await fits(page))
+    await shot(page, 'meaning')
+  },
+  // Stopping renewals keeps what is owed, on this device and on another one.
+  async stopping({ open, check }) {
+    const u = await account('stopping'),
+      month = today().slice(0, 7),
+      back = (m) =>
+        new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 2, 1)).toISOString().slice(0, 7),
+      last = back(month)
+    const { page } = await open('stopping', small)
+    await enter(page, u, [['Wants', 200000, 'online', `${today()}T00:01:00+08:00`]])
+    const wants = await envelopeId(u, 'Wants'),
+      games = (
+        await db.admin("select id from public.categories where user_id=$1 and name='Games'", [u.id])
+      )[0].id,
+      sid = randomUUID(),
+      def = randomUUID(),
+      key = `due:${sid}:${last}`
+    await saveEvents(page, u, [
+      {
+        id: def,
+        key: `schedule:${sid}`,
+        previous_event_id: null,
+        type: 'schedule',
+        schedule_id: sid,
+        name: 'Music',
+        kind: 'subscription',
+        envelope_id: wants,
+        category_id: games,
+        money_type: 'online',
+        start_on: last + '-01',
+        day: 1,
+        effective_month: last,
+        state: 'active',
+        amounts: [30000],
+        fees: [0],
+        purchase_reviewed: false,
+        legacy_template_id: null,
+        cutover_on: null,
+      },
+    ])
+    await saveEvents(page, u, [
+      {
+        id: randomUUID(),
+        key,
+        previous_event_id: null,
+        type: 'occurrence',
+        schedule_id: sid,
+        definition_id: def,
+        period: last,
+        due_on: last + '-01',
+        amount_centavos: 30000,
+        fee_centavos: 0,
+      },
+      {
+        id: randomUUID(),
+        key: 'reservation:' + key,
+        previous_event_id: null,
+        type: 'reservation',
+        occurrence_key: key,
+        amount_centavos: 30000,
+      },
+    ])
+    await page.goto(BASE + '/recurring?view=subscriptions')
+    await page.getByRole('button', { name: /Music/ }).click()
+    await page.getByRole('button', { name: 'Stop renewals' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Stop renewals?' })
+    const boxes = sheet.getByRole('checkbox')
+    await boxes.first().waitFor()
+    check(
+      'both unpaid bills are listed and neither is let go by default',
+      (await boxes.count()) === 2 &&
+        !(await boxes.nth(0).isChecked()) &&
+        !(await boxes.nth(1).isChecked()),
+    )
+    await shot(page, 'stopping-review')
+    await boxes.nth(1).check()
+    await sheet.getByRole('button', { name: 'Confirm reviewed change' }).click()
+    await sheet.waitFor({ state: 'hidden' })
+    const after = await until(
+      'overview',
+      () => body(page),
+      (t) => /Stops \w+ \d{4}/.test(t),
+    ).catch(() => body(page))
+    check('the card says when it stops', /Stops \w+ \d{4}/.test(after), after.slice(0, 600))
+    check(
+      'due and paid out are named separately',
+      after.includes('Bills due this month') && after.includes('Paid out this month'),
+    )
+    check('fits a 320 pixel screen', await fits(page))
+    await shot(page, 'stopping')
+    await until(
+      'sent to the server',
+      () =>
+        db.admin(
+          "select count(*)::int n from public.ledger_audit a, jsonb_array_elements(a.details->'schedules') e where a.user_id=$1 and (e->>'state' in ('paused','skipped'))",
+          [u.id],
+        ),
+      ([r]) => r.n === 2,
+    )
+    const reserved = (
+      await db.admin('select public.schedule_reserved($1,$2)::int n', [u.id, wants])
+    )[0].n
+    check('the server still holds 300 for the overdue bill', reserved === 30000, reserved)
+    const other = await open('stopping-other')
+    await enter(other.page, u)
+    await other.page.goto(BASE + '/recurring')
+    const there = await until(
+      'other device',
+      () => body(other.page),
+      (t) => /Overdue by/.test(t),
+    ).catch(() => body(other.page))
+    check(
+      'another device still lists the overdue bill',
+      /Overdue by/.test(there),
+      there.slice(0, 500),
+    )
+    await other.page.goto(BASE + '/recurring?view=subscriptions')
+    await other.page.getByRole('button', { name: /Music/ }).click()
+    await other.page.getByRole('button', { name: 'Confirm payment' }).first().click()
+    const pay = other.page.getByRole('dialog', { name: 'Confirm payment' })
+    await pay.getByRole('button', { name: 'Online', exact: true }).click()
+    await pay.getByRole('button', { name: 'Review payment' }).click()
+    await other.page.getByRole('button', { name: 'Confirm reviewed change' }).click()
+    const rows = await until(
+      'payment',
+      () => money(u),
+      (r) => r.some((x) => x.a === -30000),
+    )
+    check('that bill can still be paid, once', rows.filter((r) => r.a < 0).length === 1, rows)
+  },
+  // Cash and Online are counted in one review.
+  async opening({ open, check }) {
+    const u = await account('opening')
+    const { page } = await open('opening', small)
+    await enter(page, u)
+    await page.getByRole('button', { name: 'Record opening balances' }).click()
+    const sheet = page.getByRole('dialog')
+    await sheet.getByLabel('Needs Cash').fill('2,000')
+    await sheet.getByLabel('Needs Online').fill('1000')
+    await sheet.getByLabel('Savings Online').fill('2000')
+    await sheet.getByRole('button', { name: /not sure where/ }).click()
+    check('three columns fit a 320 pixel screen', await fits(page))
+    await shot(page, 'opening')
+    await sheet.getByRole('button', { name: 'Record opening balances' }).dblclick()
+    await sheet.waitFor({ state: 'hidden' })
+    const home = await until(
+      'total',
+      () => total(page),
+      (t) => t === '₱5,000.00',
+    ).catch((e) => e.message)
+    check('Home shows 5,000 in total', home === '₱5,000.00', home)
+    const saved = await until(
+      'server rows',
+      () =>
+        db.admin(
+          "select money_type m, sum(amount_centavos)::int a, count(distinct group_id)::int g, min(financial->>'intent') i from public.entries where user_id=$1 group by 1 order by 1",
+          [u.id],
+        ),
+      (r) => r.length === 2,
+    )
+    check(
+      'the server has one opening: 3,000 online and 2,000 cash',
+      JSON.stringify(saved) ===
+        JSON.stringify([
+          { m: 'online', a: 300000, g: 1, i: 'opening_balance' },
+          { m: 'reallife', a: 200000, g: 1, i: 'opening_balance' },
+        ]),
+      saved,
+    )
+    await page.goto(BASE + '/settings')
+    await page.getByRole('button', { name: /Opening balances/ }).click()
+    const ask = await until(
+      'choice',
+      () => body(page),
+      (t) => /Already recorded/.test(t),
+    ).catch(() => body(page))
+    check('a second visit asks before adding', /Cash ₱2,000\.00 · Online ₱3,000\.00/.test(ask))
+    await shot(page, 'opening-again')
+    await page.getByRole('link', { name: 'Correct a balance' }).click()
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    check(
+      'correcting leads to the balance check',
+      page.url().endsWith('/settings#current-money') &&
+        (await page.locator('#current-money').isVisible()),
+      page.url(),
+    )
+  },
+  // A new name changes nothing else on Home.
+  async rename({ open, check }) {
+    const u = await account('rename'),
+      at = `${today()}T00:01:00+08:00`
+    const { page } = await open('rename', small)
+    await enter(page, u, [
+      ['Needs', 310000, 'online', at],
+      ['Needs', -10000, 'online', at],
+      ['Wants', 310000, 'online', at],
+      ['Wants', -150000, 'online', at],
+      ['Savings', 500000, 'online', at],
+    ])
+    const look = async (name) => {
+      const card = page.locator('article', {
+        has: page.getByRole('button', { name: name + ' details' }),
+      })
+      await card.waitFor()
+      const text = (await card.innerText()).split(name).join('').replace(/\s+/g, ' ')
+      return text + ' | line ' + (await card.locator('.meter-pace').count())
+    }
+    const names = ['Needs', 'Wants', 'Savings'],
+      renamed = ['Kailangan', 'Luho', 'Ipon']
+    await until(
+      'amounts',
+      () => look('Wants'),
+      (t) => t.includes('1,600.00'),
+    )
+    const before = []
+    for (const name of names) before.push(await look(name))
+    for (const [i, name] of names.entries())
+      await db.admin(
+        'update public.envelopes set name=$3, updated_at=now() where user_id=$1 and name=$2',
+        [u.id, name, renamed[i]],
+      )
+    await page.reload()
+    const after = []
+    for (const name of renamed) after.push(await look(name))
+    check('only the names changed', JSON.stringify(before) === JSON.stringify(after), {
+      before,
+      after,
+    })
+    await page.getByRole('button', { name: 'Luho details' }).click()
+    await page.getByRole('button', { name: 'Show pace' }).click()
+    await page.reload()
+    check('a pace choice survives a reload', (await look('Luho')).endsWith('line 1'))
+    check('fits a 320 pixel screen', await fits(page))
+    await shot(page, 'rename')
+  },
 }
+
 const wanted = process.argv.slice(2)
 let bad = 0,
   count = 0

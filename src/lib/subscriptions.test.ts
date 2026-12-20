@@ -1,7 +1,14 @@
 import { expect, it } from 'vitest'
 import { auditWithSchedules } from './schedule-operations'
 import { projectSchedules, validateScheduleHistory, type ScheduleDefinition } from './schedules'
-import { combinedFunding, subscriptionSummary } from './subscriptions'
+import {
+  changeLabel,
+  combinedFunding,
+  planPrice,
+  planTimeline,
+  subscriptionsPaidOut,
+  subscriptionSummary,
+} from './subscriptions'
 import {
   reminderCandidates,
   defaultReminderPreferences,
@@ -146,3 +153,83 @@ it('applies local per-service timing without changing global reminders', () => {
   ])
   expect(reminderCandidates([], [], audit, new Date('2028-01-31T02:00:00Z'), prefs)).toHaveLength(1)
 })
+
+const december = new Date('2026-12-20T04:00:00Z')
+function revise(d: ScheduleDefinition, change: Partial<ScheduleDefinition>): ScheduleDefinition {
+  return {
+    ...d,
+    id: crypto.randomUUID(),
+    previous_event_id: d.id,
+    effective_month: '2027-01',
+    ...change,
+  }
+}
+it('keeps December active and priced as it is until a January stop or price change', () => {
+  const d = { ...plan(undefined, '2026-12-28'), amounts: [30000], fees: [0] }
+  const stop = revise(d, { state: 'paused' })
+  let audit = auditWithSchedules([], [d, stop])
+  let timeline = planTimeline(stop, audit, december)
+  expect(timeline.plan.state).toBe('active')
+  expect(changeLabel(timeline.plan, timeline.next!)).toBe('Stops January 2027')
+  expect(
+    subscriptionSummary([timeline.plan], projectSchedules([], audit, december), december),
+  ).toMatchObject({ active: 1, paused: 0, monthly: 30000, remaining: 30000, count: 1 })
+  timeline = planTimeline(stop, audit, new Date('2027-01-05T04:00:00Z'))
+  expect(timeline).toMatchObject({ plan: { state: 'paused' }, next: null })
+
+  const dearer = revise(d, { amounts: [35000] })
+  audit = auditWithSchedules([], [d, dearer])
+  timeline = planTimeline(dearer, audit, december)
+  expect(planPrice(timeline.plan)).toBe(30000)
+  expect(changeLabel(timeline.plan, timeline.next!)).toBe('₱350.00 from January 2027')
+})
+it('uses the latest terms for a plan that has not started, and ends old cancellations at once', () => {
+  const d = plan('yearly', '2027-03-31')
+  const edited = revise(d, { effective_month: '2027-03', amounts: [9900] })
+  expect(planTimeline(edited, auditWithSchedules([], [d, edited]), december)).toMatchObject({
+    plan: { amounts: [9900] },
+    next: null,
+  })
+  const canceled = revise(d, { effective_month: '2027-03', state: 'canceled' })
+  expect(planTimeline(canceled, auditWithSchedules([], [d, canceled]), december).plan.state).toBe(
+    'canceled',
+  )
+})
+it.each([undefined, 'weekly', 'quarterly', 'yearly'] as const)(
+  'separates 600 paid out in December from 300 due in December (%s)',
+  (cycle) => {
+    // Two bills from different months, both paid in December. Fees are included.
+    const d = { ...plan(cycle, '2026-12-31'), amounts: [29000], fees: [1000] }
+    let audit = auditWithSchedules([], [d])
+    const bills = projectSchedules([], audit, december, '2027-12')
+    const first = bills[0]
+    const later = bills.find((i) => !i.occurrence.due_on.startsWith('2026-12'))!
+    const rows = [crypto.randomUUID(), crypto.randomUUID()].map((id) =>
+      ledgerRow(id, {
+        envelope_id: env,
+        amount_centavos: -30000,
+        occurred_at: '2026-12-19T04:00:00Z',
+      }),
+    )
+    for (const [i, item] of [first, later].entries())
+      audit = auditWithSchedules(audit, [
+        { ...item.occurrence, id: crypto.randomUUID() },
+        {
+          type: 'payment',
+          id: crypto.randomUUID(),
+          key: 'payment:' + rows[i].group_id,
+          previous_event_id: null,
+          purchase_chain_id: rows[i].group_id,
+          allocations: [{ occurrence_key: item.occurrence.key, amount_centavos: 30000 }],
+        },
+      ] as never)
+    const items = projectSchedules(rows, audit, december, '2027-12')
+    expect(subscriptionsPaidOut(rows, audit, december)).toBe(60000)
+    expect(subscriptionSummary([d], items, december).paid).toBe(30000)
+    // Nothing more leaves in January, though that bill shows as paid.
+    expect(subscriptionsPaidOut(rows, audit, new Date('2027-01-20T04:00:00Z'))).toBe(0)
+    // A voided payment is not money out.
+    const voided = rows.map((r) => ({ ...r, voided_at: '2026-12-20T00:00:00Z' }))
+    expect(subscriptionsPaidOut(voided, audit, december)).toBe(0)
+  },
+)
