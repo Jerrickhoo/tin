@@ -99,10 +99,12 @@ node scripts/lab/server-tests.mjs   # acceptance and recurring tests on PostgreS
 node scripts/lab/reset.mjs          # milestone 1 in the browser
 node scripts/lab/screens.mjs        # milestone 2 in the browser
 node scripts/lab/release.mjs        # the release script, with made-up accounts
+node scripts/lab/upgrade.mjs        # from the live version to this one, in the browser
 ```
 
 - The lab starts its own PostgreSQL on 127.0.0.1, builds the app with fake settings, refuses any bundle that names a hosted project, and deletes its database when it ends.
 - It needs PostgreSQL 18, Microsoft Edge, `pg` and `playwright-core`. The last two are not project dependencies. The lab uses copies that npx saved, or the folder in `TIN_LAB_MODULES`. Set `TIN_LAB_POSTGRES` if PostgreSQL is not installed through scoop.
+- Add `--staging` to `migrations`, `server-tests`, `reset` or `upgrade` to run the same checks on the staging project. They create their own throwaway accounts and remove them after a pass. A failed run keeps them as evidence. This needs its own go-ahead.
 - Run the browser files one at a time, with nothing else heavy running. Add scenario names to run only those, for example `node scripts/lab/screens.mjs bills`.
 - The `bills` scenario uses the last two days of the current month, so expect it to need new dates at month end.
 
@@ -112,11 +114,11 @@ For the independent journal, make a new empty folder with a `lab` subfolder. Cop
 
 These block a release:
 
-1. **Hosted Supabase.** The lab uses the real database rules, but its sign-in and web API are hand-written stand-ins. Repeat the reset, refusal and recurring checks on a staging project.
+1. **Hosted Supabase.** Tested on staging on 20 December 2026. See [Staging results](#staging-results). The authenticator code screen was only tested locally.
 2. **The installed app on a real phone.** Only Microsoft Edge on Windows was used.
-3. **Upgrading from the deployed build.** The lab recreated its stored data, but did not run the old app against the new server.
+3. **Upgrading from the deployed build.** Tested in Microsoft Edge, locally and on staging, with the live version built from `main`. Not yet tested with an installed app on a phone.
 4. **Order.** Install migrations 015, 016 and 017, in that order, before enabling this client. `main` already contains the same 015, so check whether production has it before installing anything.
-5. **A release script for these migrations.** Written and tested locally on 20 December 2026, but never run on a hosted project. See [Install the migrations](#install-the-migrations). Run it on staging before production. Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
+5. **A release script for these migrations.** Written, tested locally, and run on staging on 20 December 2026, where it installed all three. It has not been run on production. See [Install the migrations](#install-the-migrations). Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
 6. **Merge `main` first.** Done on 20 December 2026, including the Vite 8.3.7 security patch. All checks were rerun on the merged code and passed.
 7. **Authorization.** Staging, migrations and deployment each need a separate go-ahead.
 
@@ -141,4 +143,18 @@ node scripts/release-015-017.mjs verify staging
 - Prepare refuses if the history and the database disagree, if there is an unknown table, or if server code was edited by hand. Find out why before going further.
 - Keep the backup. It holds private money data, so never commit or share it. There is no automatic restore: the script only proves that the backup can be restored.
 - Deploy soon after production passes verify, and do not reset an account in between. The old app could not save after a reset until it was refreshed.
-- The local tests use a stand-in for the Supabase tool. The real tool, its time limits and hosted permissions are first tested on staging. The website check does not run there.
+- The local tests use a stand-in for the Supabase tool. The real tool worked on staging. The website check only runs on production.
+
+## Staging results
+
+Run on 20 December 2026 on the hosted staging project, after installing 015 to 017 there.
+
+| Check                                              | Result                           |
+| -------------------------------------------------- | -------------------------------- |
+| Reset race, refused saves and account separation   | 7 passed                         |
+| Resets in the browser                              | 35 passed                        |
+| Same client on hosted Supabase, recurring bills    | 37 passed                        |
+| Upgrade from the live version with waiting changes | 16 passed, after one test change |
+| Original staging data compared with the backup     | Identical after all the tests    |
+
+**The new version can need a second open.** The first upgrade run failed one check because the page was still on the live version. The browser had downloaded and activated the update, but the page missed the signal to reload. In a local repeat this happened in 11 of 50 tries, and every one was fixed by opening the app again. No money was wrong: the save that was interrupted landed once. The test now allows one more open. The live version has the same gap, so after a deploy, close and reopen Tin until the new version shows.

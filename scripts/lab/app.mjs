@@ -7,12 +7,12 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 export { REPO }
 const { chromium } = tool('playwright-core')
-export function buildApp(outDir, apiPort) {
+export function buildApp(outDir, apiPort, source = REPO) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [
-        REPO + '/node_modules/vite/bin/vite.js',
+        source + '/node_modules/vite/bin/vite.js',
         'build',
         '--outDir',
         outDir,
@@ -21,7 +21,7 @@ export function buildApp(outDir, apiPort) {
         'error',
       ],
       {
-        cwd: REPO,
+        cwd: source,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
@@ -57,8 +57,10 @@ const TYPES = {
   '.woff2': 'font/woff2',
   '.webmanifest': 'application/manifest+json',
 }
-export async function serveApp(dir, port) {
+/** `folder` can be a function, so a test can publish a newer version. */
+export async function serveApp(folder, port) {
   const server = http.createServer((req, res) => {
+    const dir = typeof folder === 'function' ? folder() : folder
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
     let file = join(dir, path)
     if (!file.startsWith(join(dir)) || !existsSync(file) || statSync(file).isDirectory())

@@ -3,8 +3,7 @@ import { REPO } from './paths.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { startDatabase } from './db.mjs'
-import { createLab } from './rest.mjs'
+import { onStaging, openBackend } from './backend.mjs'
 const repo = REPO
 const { createClient } = createRequire(repo + '/package.json')('@supabase/supabase-js')
 const PORT = 46591
@@ -13,32 +12,32 @@ const ok = (name) => {
   done.push(name)
   console.log('ok  ', name)
 }
-const db = await startDatabase({ repo, upTo: '014' })
-const users = ['a', 'b', 'old'].map((n) => ({
-  id: randomUUID(),
-  email: `${n}@lab.test`,
-  password: 'synthetic-pass',
-}))
-const lab = createLab({ tx: db.tx, users })
+const backend = await openBackend({ api: PORT, pgPort: 55439, upTo: '014' })
+const { lab } = backend
+const users = []
+for (const name of ['a', 'b', 'old']) users.push(await backend.account(name))
 let failed = false
 try {
-  for (const u of users) await db.addUser(u.id)
   const [a, b, old] = users
   // An account with money that predates 015 to 017.
   const oldEnv = randomUUID(),
     oldRow = randomUUID()
-  await db.admin('insert into public.envelopes(id,user_id,name) values($1,$2,$3)', [
-    oldEnv,
-    old.id,
-    'Needs',
+  await backend.insert('envelopes', old, [{ id: oldEnv, name: 'Needs' }])
+  await backend.insert('entries', old, [
+    {
+      id: oldRow,
+      group_id: oldEnv,
+      kind: 'income',
+      envelope_id: oldEnv,
+      amount_centavos: 500000,
+      occurred_at: new Date().toISOString(),
+    },
   ])
-  await db.admin(
-    "insert into public.entries(id,user_id,group_id,kind,envelope_id,amount_centavos,occurred_at) values($1,$2,$1,'income',$3,500000,now())",
-    [oldRow, old.id, oldEnv],
-  )
-  await db.apply('015', '017')
-  ok('migrations 001-014 then 015-017 apply on PostgreSQL 18')
-  await lab.listen(PORT)
+  // Staging already has these migrations; only the local database can be upgraded here.
+  if (!onStaging) {
+    await backend.db.apply('015', '017')
+    ok('migrations 001-014 then 015-017 apply on PostgreSQL 18')
+  }
   const device = async (user, ua, stamp) => {
     const c = createClient(`http://127.0.0.1:${PORT}`, 'offline-synthetic', {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -144,10 +143,7 @@ try {
   const refused = await push
   assert.equal(refused.error.code, 'PT409')
   assert.equal(refused.status, 409)
-  assert.equal(
-    (await db.admin('select count(*)::int n from public.entries where user_id=$1', [a.id]))[0].n,
-    0,
-  )
+  assert.equal((await backend.liveRows(a)).length, 0)
   ok('in-transit push after reset gets HTTP 409 PT409 and writes nothing')
 
   // Every unguarded direct write path must refuse the old generation too.
@@ -199,10 +195,7 @@ try {
     codes[k] = (codes[k] ?? 0) + 1
   }
   console.log('note burst outcomes ->', JSON.stringify(codes))
-  assert.equal(
-    (await db.admin('select count(*)::int n from public.entries where user_id=$1', [a.id]))[0].n,
-    0,
-  )
+  assert.equal((await backend.liveRows(a)).length, 0)
   ok('four parallel resets advance once and no racing write survives')
 } catch (error) {
   failed = true
@@ -214,8 +207,7 @@ try {
       .join('\n'),
   )
 } finally {
-  await lab.close().catch(() => {})
-  await db.stop()
+  await backend.close(!failed).catch(() => {})
 }
 console.log(`${done.length} checks passed${failed ? ', then a failure' : ''}`)
 process.exit(failed ? 1 : 0)

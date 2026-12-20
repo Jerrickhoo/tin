@@ -93,12 +93,47 @@ function statusFor(code, signedIn) {
   return 400
 }
 
+/** Traps that hold or drop one request, so a test can pick the exact moment. */
+export function applyRulesFrom(rules) {
+  // One rule acts on one matching request. `hold` waits for release().
+  // `drop` closes the socket, so the browser never sees the answer.
+  function arm({ method, path, ua, when = 'before', action = 'hold', skip = 0 }) {
+    const rule = { method, path, ua, when, action, skip, hit: false }
+    rule.reached = new Promise((resolve) => (rule.markReached = resolve))
+    rule.released = new Promise((resolve) => (rule.release = resolve))
+    rules.push(rule)
+    return rule
+  }
+  async function applyRules(when, req, url, socket) {
+    for (const rule of rules) {
+      if (rule.hit || rule.when !== when) continue
+      if (rule.method && rule.method !== req.method) continue
+      if (rule.path && !rule.path.test(url.pathname + url.search)) continue
+      if (rule.ua && !(req.headers['user-agent'] ?? '').includes(rule.ua)) continue
+      if (rule.skip-- > 0) continue
+      rule.hit = true
+      rule.markReached()
+      if (rule.action === 'drop') {
+        socket.destroy()
+        return false
+      }
+      await rule.released
+      if (rule.action === 'holdDrop') {
+        socket.destroy()
+        return false
+      }
+    }
+    return true
+  }
+  return { arm, applyRules }
+}
+
 /** `tx(work)` runs work(query) in one transaction on its own connection. */
 export function createLab({ tx, users, tokenSeconds = 3600 }) {
   const log = []
   const rules = []
   const refreshTokens = new Map()
-  const settings = { tokenSeconds }
+  const settings = { tokenSeconds, down: false }
 
   const userJson = (user) => ({
     id: user.id,
@@ -306,37 +341,7 @@ export function createLab({ tx, users, tokenSeconds = 3600 }) {
     })
   }
 
-  // One rule acts on one matching request. `hold` waits for release().
-  // `drop` closes the socket, so the browser never sees the answer.
-  function arm({ method, path, ua, when = 'before', action = 'hold', skip = 0 }) {
-    const rule = { method, path, ua, when, action, skip, hit: false }
-    rule.reached = new Promise((resolve) => (rule.markReached = resolve))
-    rule.released = new Promise((resolve) => (rule.release = resolve))
-    rules.push(rule)
-    return rule
-  }
-  async function applyRules(when, req, url, socket) {
-    for (const rule of rules) {
-      if (rule.hit || rule.when !== when) continue
-      if (rule.method && rule.method !== req.method) continue
-      if (rule.path && !rule.path.test(url.pathname + url.search)) continue
-      if (rule.ua && !(req.headers['user-agent'] ?? '').includes(rule.ua)) continue
-      if (rule.skip-- > 0) continue
-      rule.hit = true
-      rule.markReached()
-      if (rule.action === 'drop') {
-        socket.destroy()
-        return false
-      }
-      await rule.released
-      if (rule.action === 'holdDrop') {
-        socket.destroy()
-        return false
-      }
-    }
-    return true
-  }
-
+  const { arm, applyRules } = applyRulesFrom(rules)
   const server = http.createServer(async (req, res) => {
     const cors = {
       'access-control-allow-origin': req.headers.origin ?? '*',
@@ -345,6 +350,8 @@ export function createLab({ tx, users, tokenSeconds = 3600 }) {
       'access-control-expose-headers': 'content-range',
       'access-control-max-age': '600',
     }
+    // Looks like a server that cannot be reached.
+    if (settings.down) return res.socket.destroy()
     if (req.method === 'OPTIONS') {
       res.writeHead(204, cors).end()
       return

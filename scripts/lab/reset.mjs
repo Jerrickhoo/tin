@@ -1,156 +1,36 @@
-// Milestone 1 in real browsers. Usage: node reset.mjs [scenario ...]
+// Milestone 1 in real browsers. Usage: node reset.mjs [--staging] [scenario ...]
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { startDatabase } from './db.mjs'
-import { createLab } from './rest.mjs'
-import { buildApp, newProfile, REPO, serveApp } from './app.mjs'
+import { buildApp, serveApp } from './app.mjs'
+import { onStaging, openBackend } from './backend.mjs'
+import { appSteps, checkHeaders, runScenarios, until } from './browser.mjs'
 import { OUT } from './paths.mjs'
 const API = 46582,
   WEB = 46583,
   BASE = `http://127.0.0.1:${WEB}`
 const dist = OUT + '/dist'
-const [db] = await Promise.all([
-  startDatabase({ repo: REPO, port: 55440 }),
+const [backend] = await Promise.all([
+  openBackend({ api: API, pgPort: 55440 }),
   process.env.REUSE ? null : buildApp(dist, API),
 ])
-const users = []
-const lab = createLab({ tx: db.tx, users })
-await lab.listen(API)
+const { lab, account, deposit } = backend
 const stopWeb = await serveApp(dist, WEB)
-const PASS = 'synthetic-pass'
-async function account(name, extra = {}) {
-  const user = { id: randomUUID(), email: `${name}@lab.test`, password: PASS, ...extra }
-  users.push(user)
-  await db.addUser(user.id)
-  return user
-}
-async function until(what, read, want, ms = 15000) {
-  const end = Date.now() + ms
-  let last
-  for (;;) {
-    try {
-      last = await read()
-      if (want(last)) return last
-    } catch (e) {
-      last = e.message
-    }
-    if (Date.now() > end)
-      throw new Error(`timed out: ${what}; last saw ${JSON.stringify(last)?.slice(0, 300)}`)
-    await new Promise((r) => setTimeout(r, 100))
-  }
-}
-async function login(page, user) {
-  await page.goto(BASE + '/')
-  await page.getByLabel('Email').fill(user.email)
-  await page.locator('#login-password').fill(PASS)
-  await page.getByRole('button', { name: 'Log in' }).click()
-}
-const ready = (page) => page.getByRole('heading', { name: 'Envelopes', exact: true }).waitFor()
-const seeded = (u, g) =>
-  until(
-    `seeded at generation ${g}`,
-    () => server(u),
-    (x) => x.generation === g && x.envelopes === 3 && x.categories === 8,
-  )
-async function enter(page, u, g = 0) {
-  await login(page, u)
-  await ready(page)
-  await seeded(u, g)
-}
-const total = (page) =>
-  page
-    .locator('main')
-    .getByText('Total balance')
-    .locator('..')
-    .locator('strong')
-    .first()
-    .innerText()
-const showsTotal = (page, text) =>
-  until(
-    `total ${text}`,
-    () => total(page),
-    (t) => t === text,
-  )
-async function spend(page, pesos) {
-  await page.getByRole('button', { name: 'Add an entry' }).click()
-  const sheet = page.getByRole('dialog')
-  await sheet.getByLabel('Amount in pesos').fill(String(pesos))
-  await sheet.getByRole('button', { name: 'Online', exact: true }).click()
-  await sheet.getByRole('button', { name: 'Food' }).click()
-  await sheet.waitFor({ state: 'hidden' })
-}
-async function reset(page, u) {
-  await clickReset(page)
-  await seeded(u, 1)
-}
-async function clickReset(page) {
-  await page.goto(BASE + '/settings')
-  await page.getByRole('button', { name: /Reset this account/ }).click()
-  await page.getByLabel('Type RESET to confirm').fill('RESET')
-  await page.getByRole('button', { name: 'Erase everything' }).click()
-}
-/** Raw read of the browser database, independent of app code. */
-const local = (page, name) =>
-  page.evaluate(async (name) => {
-    if (!(await indexedDB.databases()).some((d) => d.name === name)) return null
-    const db = await new Promise((res, rej) => {
-      const r = indexedDB.open(name)
-      r.onsuccess = () => res(r.result)
-      r.onerror = () => rej(r.error)
-    })
-    const out = { version: db.version }
-    const tx = db.transaction([...db.objectStoreNames], 'readonly')
-    await Promise.all(
-      [...db.objectStoreNames].map(
-        (s) =>
-          new Promise((res) => {
-            const r = tx.objectStore(s).getAll()
-            r.onsuccess = () => {
-              out[s] = r.result
-              res()
-            }
-          }),
-      ),
-    )
-    db.close()
-    return out
-  }, name)
-const store = (u) => 'tin-local:' + u.id
-const meta = (l, key) => l?.meta.find((m) => m.key === key)?.value
-const server = async (u) => ({
-  rows: await db.admin(
-    'select id,amount_centavos::int amount from public.entries where user_id=$1 and voided_at is null order by created_at',
-    [u.id],
-  ),
-  envelopes: (
-    await db.admin('select count(*)::int n from public.envelopes where user_id=$1', [u.id])
-  )[0].n,
-  categories: (
-    await db.admin('select count(*)::int n from public.categories where user_id=$1', [u.id])
-  )[0].n,
-  generation:
-    (
-      await db.admin('select generation::int g from public.ledger_generations where user_id=$1', [
-        u.id,
-      ])
-    )[0]?.g ?? 0,
-})
-async function deposit(u, centavos, count = 1) {
-  const env = (
-    await db.admin("select id from public.envelopes where user_id=$1 and name='Needs'", [u.id])
-  )[0].id
-  await db.admin(
-    "insert into public.entries(id,user_id,group_id,kind,envelope_id,amount_centavos,money_type,occurred_at) select g,$1,g,'income',$2,$3,'online',now()-interval '1 hour' from (select gen_random_uuid() g from generate_series(1,$4)) x",
-    [u.id, env, centavos, count],
-  )
-}
-const moneyWrites = (ua) =>
-  lab.log.filter(
-    (l) =>
-      l.device === ua &&
-      (/apply_financial_operation/.test(l.path) ||
-        (/\/rest\/v1\/entries/.test(l.path) && l.method !== 'GET')),
-  )
+const {
+  login,
+  ready,
+  server,
+  seeded,
+  enter,
+  total,
+  showsTotal,
+  spend,
+  clickReset,
+  reset,
+  local,
+  store,
+  meta,
+  moneyWrites,
+} = appSteps(BASE, backend)
 
 const scenarios = {
   async stale({ open, check }) {
@@ -311,7 +191,7 @@ const scenarios = {
     check('no row from the first page survives', l.entries.length === 0, l.entries.length)
     await ready(b.page)
     await showsTotal(b.page, '₱0.00')
-    const ids = (await db.admin('select id from public.envelopes where user_id=$1', [u.id]))
+    const ids = (await backend.named('envelopes', u))
       .map((r) => r.id)
       .sort()
       .join()
@@ -514,12 +394,8 @@ const scenarios = {
       B = await account('owner-b')
     const setup = await open('owners-setup')
     await enter(setup.page, A)
-    const env = (
-      await db.admin("select id from public.envelopes where user_id=$1 and name='Needs'", [A.id])
-    )[0].id
-    const cat = (
-      await db.admin("select id from public.categories where user_id=$1 and name='Food'", [A.id])
-    )[0].id
+    const env = (await backend.named('envelopes', A)).find((e) => e.name === 'Needs').id
+    const cat = (await backend.named('categories', A)).find((c) => c.name === 'Food').id
     const d = await open('owners-d')
     await d.page.goto(BASE + '/manifest.webmanifest')
     const ids = [randomUUID(), randomUUID()]
@@ -614,7 +490,7 @@ const scenarios = {
       await total(d.page),
     )
     // A's session expires while sync is in flight.
-    lab.revokeSessions()
+    await lab.revokeSessions()
     await d.page.evaluate(() => {
       for (const k of Object.keys(localStorage)) if (k.startsWith('sb-')) localStorage.removeItem(k)
     })
@@ -728,77 +604,14 @@ const scenarios = {
   },
 }
 
-const wanted = process.argv.slice(2),
-  queue = Object.entries(scenarios).filter(([n]) => !wanted.length || wanted.includes(n))
-const results = []
-async function worker() {
-  for (let next; (next = queue.shift());) {
-    const [name, run] = next,
-      contexts = [],
-      profiles = new Set(),
-      lines = [],
-      errors = [],
-      t = Date.now()
-    const open = async (ua, profile = newProfile(ua)) => {
-      profiles.add(profile)
-      const context = await profile.open()
-      contexts.push(context)
-      const page = context.pages()[0] ?? (await context.newPage())
-      context.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)))
-      page.on('pageerror', (e) => errors.push(e.message))
-      page.on('dialog', (x) => x.accept())
-      return { context, page, profile }
-    }
-    const check = (what, pass, detail) => lines.push({ what, pass: !!pass, detail })
-    try {
-      await run({ open, check })
-    } catch (e) {
-      const text = await contexts
-        .at(-1)
-        ?.pages()[0]
-        ?.locator('body')
-        .innerText()
-        .catch(() => '')
-      lines.push({
-        what: 'scenario ran to the end',
-        pass: false,
-        detail:
-          e.message.split('\n')[0] +
-          ' | at ' +
-          (e.stack.match(/m1\.mjs:\d+/) ?? '') +
-          ' | screen: ' +
-          (text ?? '').replace(/\s+/g, ' ').slice(0, 220),
-      })
-    }
-    if (errors.length)
-      lines.push({
-        what: 'no uncaught page errors',
-        pass: false,
-        detail: [...new Set(errors)].slice(0, 3),
-      })
-    for (const c of contexts) await c.close().catch(() => {})
-    for (const p of profiles) p.remove()
-    results.push({ name, lines })
-    console.log(`\n${name} (${((Date.now() - t) / 1000).toFixed(0)}s)`)
-    for (const l of lines)
-      console.log(
-        `  ${l.pass ? 'PASS' : 'FAIL'} ${l.what}${!l.pass && l.detail !== undefined ? ' -> ' + JSON.stringify(l.detail) : ''}`,
-      )
-  }
+if (onStaging) {
+  // Staging has no fake authenticator, so the code screen is tested locally only.
+  delete scenarios.mfa
+  console.log('mfa is not run on staging')
 }
-await Promise.all([worker(), worker(), worker()])
-// Across every request of every scenario: the owner header must match the signed-in user.
-const stamped = lab.log.filter((l) => l.path.startsWith('/rest/') && l.sub)
-const crossed = stamped.filter((l) => l.owner && l.owner !== l.sub),
-  bare = stamped.filter((l) => !l.owner)
-console.log(
-  `\nheaders: ${stamped.length} requests, ${crossed.length} owner mismatches, ${bare.length} unstamped`,
-)
-for (const l of [...crossed.slice(0, 4), ...bare.slice(0, 4)])
-  console.log('  ', l.device, l.method, l.path.slice(0, 80), l.status, l.code)
+
+const passed = await runScenarios(scenarios, 'reset.mjs')
+const clean = checkHeaders(lab.log)
 await stopWeb()
-await lab.close()
-await db.stop()
-const all = results.flatMap((r) => r.lines)
-console.log(`${all.filter((l) => l.pass).length}/${all.length} checks passed`)
-process.exit(all.every((l) => l.pass) ? 0 : 1)
+await backend.close(passed && clean)
+process.exit(passed && clean ? 0 : 1)
