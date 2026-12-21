@@ -263,6 +263,8 @@ it('says how far over pace an envelope is', async () => {
   open()
   // 6 of 31 days remain after the 25th: ₱600.00 should be left, ₱100.00 is.
   expect(await screen.findByText('₱500.00 over pace')).toBeTruthy()
+  // And says where the gap came from.
+  expect(screen.getByText('Mostly from ₱3,000.00 spent on Oct 19')).toBeTruthy()
 })
 it('does not call a paid scheduled bill overspending', async () => {
   const db = await localDb()

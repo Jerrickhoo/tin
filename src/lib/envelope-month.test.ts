@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { allowancePerDay } from './allowance'
 import { selectedDays, type ScheduleEvent } from './budget'
-import { envelopePace } from './envelope-month'
+import { envelopePace, paceReasonText } from './envelope-month'
 import type { FinancialMetadata, MovementIntent } from './financial'
 import type { EntryRow } from './groups'
 
@@ -231,6 +231,147 @@ describe('the mark: how low it can go tonight and still last the month', () => {
     const pace = paceOf([income(500_000, '2026-07-30')], '2026-07-30', -50_000)
     expect(pace.paceCentavos).toBeGreaterThanOrEqual(0)
     expect(pace.paceCentavos).toBeLessThanOrEqual(pace.setAsideCentavos)
+  })
+})
+
+/**
+ * Spend exactly the daily allowance every day from `from` to `to`, adding
+ * `extra` rows on their day first. Returns the biggest "over pace" seen.
+ */
+function worstOverPace(
+  start: EntryRow[],
+  from: number,
+  to: number,
+  carried = 0,
+  extra: Record<number, EntryRow[]> = {},
+) {
+  const rows = [...start]
+  let worst = 0
+  for (let day = from; day <= to; day++) {
+    const today = `2026-07-${String(day).padStart(2, '0')}`
+    rows.push(...(extra[day] ?? []))
+    const morning = paceOf(rows, today, carried)
+    const allowance = allowancePerDay(Math.max(0, morning.leftCentavos), 32 - day)
+    if (allowance > 0) rows.push(expense(allowance, today))
+    const night = paceOf(rows, today, carried)
+    worst = Math.max(worst, night.paceCentavos - night.leftCentavos)
+  }
+  return { rows, worst }
+}
+
+describe('moving money out: a smaller budget, not overspending', () => {
+  // ₱1,000 a day for the first 14 days of a ₱31,000 month is exactly on pace.
+  const onPace = () => [
+    income(3_100_000, '2026-07-01'),
+    ...Array.from({ length: 14 }, (_, i) =>
+      expense(100_000, `2026-07-${String(i + 1).padStart(2, '0')}`),
+    ),
+  ]
+
+  it('stays on pace after moving spare money to Savings', () => {
+    const { worst } = worstOverPace(onPace(), 15, 31, 0, {
+      15: [move(-200_000, '2026-07-15')],
+    })
+    expect(worst).toBeLessThanOrEqual(0)
+  })
+
+  it('stays on pace after covering another envelope', () => {
+    const cover = withIntent('envelope_transfer', -500_000, '2026-07-20')
+    const { worst } = worstOverPace([income(3_100_000, '2026-07-01')], 1, 31, 0, { 20: [cover] })
+    expect(worst).toBeLessThanOrEqual(0)
+  })
+
+  it('still counts the money moved out as used on the bar', () => {
+    const rows = [...onPace(), move(-200_000, '2026-07-15')]
+    expect(paceOf(rows, '2026-07-15').usedCentavos).toBe(1_600_000)
+  })
+
+  it('still catches spending faster than the new allowance', () => {
+    const rows = [...onPace(), move(-200_000, '2026-07-15'), expense(300_000, '2026-07-15')]
+    const pace = paceOf(rows, '2026-07-15')
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
+  })
+})
+
+describe('starting the month overdrawn', () => {
+  it('pays the overdraft from the payday, then stays on pace', () => {
+    // Red until the 10th, so Home shows no mark before then.
+    const { worst } = worstOverPace([], 10, 31, -500_000, {
+      10: [income(4_000_000, '2026-07-10')],
+    })
+    expect(worst).toBeLessThanOrEqual(0)
+  })
+
+  it('paces only what the payday left after the overdraft', () => {
+    // ₱35,000 left over, 22 days from the 10th; after the 10th, 21 remain.
+    const pace = paceOf([income(4_000_000, '2026-07-10')], '2026-07-10', -500_000)
+    expect(pace.paceCentavos).toBe(Math.floor((3_500_000 * 21) / 22))
+  })
+
+  it('still catches overspending after the payday', () => {
+    const rows = [income(4_000_000, '2026-07-10'), expense(500_000, '2026-07-11')]
+    const pace = paceOf(rows, '2026-07-11', -500_000)
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
+  })
+})
+
+describe('the reason shown under "over pace"', () => {
+  const july = (day: number) => `2026-07-${String(day).padStart(2, '0')}`
+  const dailySpend = (centavos: number, from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => expense(centavos, july(from + i)))
+
+  it('names one big day, even weeks later when every day since was in budget', () => {
+    // ₱1,000 a day, then ₱5,000 on the 5th, then exactly the allowance.
+    const start = [
+      income(3_100_000, july(1)),
+      ...dailySpend(100_000, 1, 4),
+      expense(500_000, july(5)),
+    ]
+    const { rows } = worstOverPace(start, 6, 20)
+    const pace = paceOf(rows, july(20))
+    expect(pace.leftCentavos).toBeLessThan(pace.paceCentavos)
+    expect(pace.behind).toEqual({ kind: 'day', dayKey: july(5), spentCentavos: 500_000 })
+  })
+
+  it('gives the daily average when the overspending is spread out', () => {
+    // ₱1,200 a day against an even ₱1,000.
+    const rows = [income(3_100_000, july(1)), ...dailySpend(120_000, 1, 10)]
+    expect(paceOf(rows, july(10)).behind).toEqual({
+      kind: 'steady',
+      averageCentavos: 120_000,
+      paceCentavos: 100_000,
+    })
+  })
+
+  it('counts the even pace from payday, not from the 1st', () => {
+    // Nothing until a ₱22,000 payday on the 10th: ₱1,000 a day from then.
+    const rows = [income(2_200_000, july(10)), ...dailySpend(120_000, 10, 14)]
+    expect(paceOf(rows, july(14)).behind).toEqual({
+      kind: 'steady',
+      averageCentavos: 120_000,
+      paceCentavos: 100_000,
+    })
+  })
+
+  it('never blames a scheduled bill', () => {
+    const bill = expense(1_000_000, july(1))
+    const rows = [income(4_100_000, july(1)), bill, ...dailySpend(120_000, 1, 10)]
+    const pace = paceOf(rows, july(10), 0, undefined, new Set([bill.group_id]))
+    expect(pace.behind).toMatchObject({ kind: 'steady', averageCentavos: 120_000 })
+  })
+
+  it('is empty when on pace', () => {
+    const rows = [income(3_100_000, july(1)), ...dailySpend(100_000, 1, 10)]
+    expect(paceOf(rows, july(10)).behind).toBeNull()
+  })
+
+  it('reads as one plain line', () => {
+    const day = { kind: 'day', dayKey: july(5), spentCentavos: 500_000 } as const
+    expect(paceReasonText(day, july(20))).toBe('Mostly from ₱5,000.00 spent on Jul 5')
+    expect(paceReasonText(day, july(5))).toBe('Mostly from ₱5,000.00 spent today')
+    expect(
+      paceReasonText({ kind: 'steady', averageCentavos: 120_000, paceCentavos: 100_000 }, july(10)),
+    ).toBe('Averaging ₱1,200.00 a day; the pace is ₱1,000.00')
   })
 })
 

@@ -25,7 +25,7 @@ import {
 import { readCheckIns } from '../../db/dexie'
 import { readStreakSaves, repairDay, undoRepair } from '../../db/streak'
 import { allowancePerDay, spentTodayByEnvelope } from '../../lib/allowance'
-import { envelopePace, type EnvelopePace } from '../../lib/envelope-month'
+import { envelopePace, paceReasonText, type EnvelopePace } from '../../lib/envelope-month'
 import { daysRemainingInMonth, manilaDayKey, manilaHour, monthLabel } from '../../lib/dates'
 import {
   computeStreak,
@@ -647,6 +647,7 @@ export function Home() {
                 card={card}
                 pace={paces.get(card.id) ?? null}
                 daysLeft={daysLeft}
+                todayKey={reportingDay}
                 spentTodayCentavos={spentToday.get(card.id) ?? 0}
                 // "Where did Needs go?" is asked standing right here, and the
                 // answer already exists one screen over. History owns the filter
@@ -1118,6 +1119,7 @@ function EnvelopeCard({
   card,
   pace,
   daysLeft,
+  todayKey,
   spentTodayCentavos,
   onCover,
   onOpenLedger,
@@ -1125,6 +1127,7 @@ function EnvelopeCard({
   card: Card
   pace: EnvelopePace | null
   daysLeft: number
+  todayKey: string
   spentTodayCentavos: number
   onCover: () => void
   onOpenLedger: () => void
@@ -1233,6 +1236,13 @@ function EnvelopeCard({
               {overPace > 0 ? `${formatPHP(overPace)} over pace` : 'On pace'}
             </span>
           )}
+        </p>
+      )}
+      {/* Says where the gap came from, so an old big day is not read as
+          overspending now. */}
+      {month && !bare && showPace && overPace > 0 && month.behind && (
+        <p className="mt-1 px-1 text-xs tabular-nums text-ink-soft text-pretty">
+          {paceReasonText(month.behind, todayKey)}
         </p>
       )}
 
