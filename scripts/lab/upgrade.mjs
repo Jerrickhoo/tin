@@ -12,7 +12,8 @@ import { OUT } from './paths.mjs'
 const API = 46602
 const FROM = process.env.TIN_LAB_LIVE ?? 'origin/main'
 const oldDist = OUT + '/dist-live',
-  newDist = OUT + '/dist-next'
+  newDist = OUT + '/dist-next',
+  laterDist = OUT + '/dist-later'
 
 /** Builds the live version from git, without touching the working copy. */
 async function buildLive() {
@@ -37,41 +38,44 @@ async function buildLive() {
 }
 const [backend] = await Promise.all([
   openBackend({ api: API, pgPort: 55443 }),
-  process.env.REUSE ? null : buildLive().then(() => buildApp(newDist, API)),
+  process.env.REUSE
+    ? null
+    : buildLive()
+        .then(() => buildApp(newDist, API))
+        .then(() => buildApp(laterDist, API, REPO, 'offline-later')),
 ])
 const { lab, account, deposit } = backend
 
 // Each scenario gets its own address, so it can publish the new version by itself.
 const stops = []
 let nextPort = 46610
-async function site() {
+async function site(dist = oldDist) {
   const port = nextPort++
-  let dist = oldDist
   stops.push(await serveApp(() => dist, port))
   const base = `http://127.0.0.1:${port}`
-  return { base, publish: () => (dist = newDist), ...appSteps(base, backend) }
+  return { base, publish: (next = newDist) => (dist = next), ...appSteps(base, backend) }
 }
 const script = (dist) =>
   /assets\/index-[\w-]+\.js/.exec(readFileSync(dist + '/index.html', 'utf8'))[0]
 const runs = (page, dist) =>
   page.evaluate((name) => [...document.scripts].some((s) => s.src.includes(name)), script(dist))
+const shows = (page, dist) =>
+  until(
+    'the new version is running',
+    () => runs(page, dist),
+    (yes) => yes,
+    10000 / SLOW,
+  )
 /**
- * Opens the app until the new version runs. The page sometimes misses the signal that
- * an update is ready and stays on the live version, so a second open is allowed.
+ * Opens the app until the new version runs. The live version sometimes misses the
+ * signal that an update is ready, so a second open is allowed.
  */
 async function openNew(page, base, name) {
-  const started = () =>
-    until(
-      'the new version is running',
-      () => runs(page, newDist),
-      (yes) => yes,
-      10000 / SLOW,
-    )
   await page.goto(base + '/')
-  await started().catch(async () => {
+  await shows(page, newDist).catch(async () => {
     console.log(`note ${name}: the new version needed a second open`)
     await page.goto(base + '/')
-    await started()
+    await shows(page, newDist)
   })
 }
 /** Lets the live version save itself for offline use, like an installed app. */
@@ -84,6 +88,51 @@ const UPGRADED = 'tin-local'
 const idsOf = (queue) => queue.map((o) => (o.payload.operation?.rows ?? o.payload.rows)[0].group_id)
 
 const scenarios = {
+  async later({ open, check }) {
+    const u = await account('later')
+    let late = 0
+    for (let n = 0; n < 8; n++) {
+      const { base, publish, ...app } = await site(newDist)
+      const { page, context } = await open(`later-${n}`)
+      await app.enter(page, u)
+      await installed(page)
+      await app.ready(page)
+      await page.reload()
+      await app.ready(page)
+      // Published about two seconds after opening, an update can switch on
+      // while the next page is still loading, and that page then missed it.
+      await new Promise((r) => setTimeout(r, 2000 + (n % 4) * 125))
+      publish(laterDist)
+      await page.goto(base + '/')
+      await shows(page, laterDist).catch(() => late++)
+      await context.close()
+    }
+    check('8 later updates each show on the first open', late === 0, `${late} were missed`)
+  },
+  async missingFile({ open, check }) {
+    const { base, publish } = await site(newDist)
+    const { page } = await open('missing-a')
+    await page.goto(base + '/')
+    await installed(page)
+    await page.getByLabel('Email').waitFor()
+    // An update can remove the old files while the old page is still loading them.
+    await page.evaluate(async () => {
+      for (const key of await caches.keys()) {
+        const cache = await caches.open(key)
+        for (const file of await cache.keys())
+          if (/assets\/index-[\w-]+\.js/.test(file.url)) await cache.delete(file)
+      }
+    })
+    publish(laterDist)
+    await page.goto(base + '/')
+    const opened = await shows(page, laterDist)
+      .then(() => page.getByLabel('Email').waitFor())
+      .then(
+        () => true,
+        () => false,
+      )
+    check('a page that lost its files recovers by itself', opened)
+  },
   async queued({ open, check }) {
     const { base, publish, ...app } = await site()
     const u = await account('queued')

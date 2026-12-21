@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 export { REPO }
 const { chromium } = tool('playwright-core')
-export function buildApp(outDir, apiPort, source = REPO) {
+/** A different `key` makes a build that browsers see as another version. */
+export function buildApp(outDir, apiPort, source = REPO, key = 'offline-synthetic') {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -26,7 +27,7 @@ export function buildApp(outDir, apiPort, source = REPO) {
         env: {
           ...process.env,
           VITE_SUPABASE_URL: `http://127.0.0.1:${apiPort}`,
-          VITE_SUPABASE_ANON_KEY: 'offline-synthetic',
+          VITE_SUPABASE_ANON_KEY: key,
         },
       },
     )
