@@ -33,9 +33,9 @@
 
 import { collapseAmountLeadingZeros, parseAmountExpression, type AmountEdit } from './money'
 
-/** '.' is the decimal point, '+' starts another term, 'back' deletes one character. */
+/** '.' is the decimal point, '+' and '-' start another term, 'back' deletes one character. */
 export type KeypadKey =
-  '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '+' | 'back'
+  '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '+' | '-' | 'back'
 
 /**
  * A field edit: the text, and where the caret belongs afterwards.
@@ -52,25 +52,22 @@ export type KeypadEdit = AmountEdit
 
 /** The expression term the caret currently sits inside, as a [before, after] pair. */
 function termAround(before: string, after: string): [string, string] {
-  const afterPlus = after.indexOf('+')
-  return [
-    before.slice(before.lastIndexOf('+') + 1),
-    afterPlus < 0 ? after : after.slice(0, afterPlus),
-  ]
+  const start = Math.max(before.lastIndexOf('+'), before.lastIndexOf('-')) + 1
+  const end = after.search(/[+-]/)
+  return [before.slice(start), end < 0 ? after : after.slice(0, end)]
 }
 
 /**
- * The one state the field may hold that the save gate rejects: centavos being
- * typed at the very end of the expression.
+ * Permit a trailing decimal point or minus while waiting for more digits.
  *
  * `"12."` is mid-entry and has to be allowed, or the decimal point could never
  * be pressed. `"12.+5"` is not the same thing — it is a stranded term nothing
  * will complete — so the dot is only forgiven when it ends the WHOLE string and
  * follows a digit.
  */
-function stripTypingDot(value: string): string {
+function stripPendingKey(value: string): string {
   return value.length >= 2 &&
-    value.endsWith('.') &&
+    (value.endsWith('.') || value.endsWith('-')) &&
     value[value.length - 2] >= '0' &&
     value[value.length - 2] <= '9'
     ? value.slice(0, -1)
@@ -103,7 +100,7 @@ function stripTypingDot(value: string): string {
 function settle(value: string, caret: number, unchanged: KeypadEdit): KeypadEdit {
   const edit = collapseAmountLeadingZeros(value, caret)
   if (edit.value === '') return edit
-  return parseAmountExpression(stripTypingDot(edit.value)) !== null ? edit : unchanged
+  return parseAmountExpression(stripPendingKey(edit.value)) !== null ? edit : unchanged
 }
 
 /**
@@ -127,21 +124,22 @@ export function applyKeypadKeyAt(
   if (key === 'back') {
     // A selection is deleted whole — that is what backspace means over one, and
     // it is the fastest way to replace an amount you have already typed.
-    if (start !== end) return settle(current.slice(0, start) + current.slice(end), start, unchanged)
-    if (start === 0) return unchanged
-    return settle(current.slice(0, start - 1) + current.slice(start), start - 1, unchanged)
+    if (start === end && start === 0) return unchanged
+    const from = start !== end ? start : start - 1
+    const value = current.slice(0, from) + current.slice(end)
+    // A pasted amount can already be broken. Deleting is the way to repair it,
+    // so it must work even while what is left is still not a valid amount.
+    if (parseAmountExpression(stripPendingKey(current)) === null)
+      return collapseAmountLeadingZeros(value, from)
+    return settle(value, from, unchanged)
   }
 
   const before = current.slice(0, start)
   const after = current.slice(end)
 
-  if (key === '+') {
-    // A '+' needs a complete term on its left and cannot abut another one. A
-    // trailing '+' is fine and expected — that is the field mid-thought, and
-    // `parseAmountExpression` reads it as the terms typed so far.
-    if (before === '' || before.endsWith('+') || before.endsWith('.')) return unchanged
-    if (after.startsWith('+')) return unchanged
-    return settle(`${before}+${after}`, start + 1, unchanged)
+  if (key === '+' || key === '-') {
+    if (!/\d$/.test(before) || /^[+-]/.test(after)) return unchanged
+    return settle(`${before}${key}${after}`, start + 1, unchanged)
   }
 
   if (key === '.') {

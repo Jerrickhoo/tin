@@ -13,8 +13,7 @@ const DISMISS_PX = 88
 const FLICK_VELOCITY = 0.55
 const FLICK_MIN_PX = 24
 
-/** Matches the 180ms sheet-in, in the same stepped idiom (theme.css §Motion). */
-const SNAP_BACK = 'transform 160ms steps(5, end)'
+const SNAP_BACK = 'transform 160ms var(--tin-ease)'
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&

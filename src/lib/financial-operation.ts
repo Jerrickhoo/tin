@@ -146,10 +146,28 @@ export function validateFinancialOperation(
     )
       throw new ActionError('financial_linked')
   }
+  if (op.cancel_obligation_id && op.action !== 'cancel_claim') {
+    const principal = obligations.find((item) => item.id === op.cancel_obligation_id)
+    if (
+      op.action !== 'void' ||
+      !targetId ||
+      !principal ||
+      principal.type === 'expense_reimbursement' ||
+      principal.voided_at ||
+      principal.origin_group_id !== targetId ||
+      existing.some((row) => !row.voided_at && row.financial?.obligation_id === principal.id)
+    )
+      throw new ActionError('financial_linked')
+  }
   if (targetId) {
     const linked =
-      existing.some((row) => row.financial?.origin_group_id === targetId) ||
-      obligations.some((item) => item.origin_group_id === targetId && !item.voided_at)
+      existing.some((row) => !row.voided_at && row.financial?.origin_group_id === targetId) ||
+      obligations.some(
+        (item) =>
+          item.origin_group_id === targetId &&
+          !item.voided_at &&
+          item.id !== op.cancel_obligation_id,
+      )
     const payment = target.some((row) => row.financial?.obligation_id)
     if (linked || (payment && op.action !== 'void' && op.action !== 'restore'))
       throw new ActionError('financial_linked')
@@ -292,6 +310,11 @@ export function validateFinancialOperation(
     // Restoring a payment has the same cap and origin rules as receiving it.
     for (const row of restored) {
       const item = obligations.find((item) => item.id === row.financial?.obligation_id)
+      if (
+        (row.financial?.obligation_id && (!item || item.voided_at)) ||
+        ['lend_principal', 'borrow_principal'].includes(intentOf(row))
+      )
+        throw new ActionError('financial_linked')
       if (item && Math.abs(row.amount_centavos) > outstandingCentavos(item, existing))
         throw new ActionError('financial_cap')
       if (

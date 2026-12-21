@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 import { MONEY_TYPE_SNAPSHOT_KEY } from './local-keys'
 import type { EntryRow } from './groups'
 import { sumCentavos } from './financial'
@@ -35,11 +36,9 @@ export function isRequiredMoneyTypeSelected(type: MoneyType | null | undefined):
 /**
  * The money type of a whole group, or null if its legs do not agree on one.
  *
- * Every writer now tags all legs of a group identically — a transfer's two legs
- * must, or the pair stops cancelling — so in practice this reads the first leg.
- * It refuses to guess on a mixed group rather than picking a leg, because a
- * disagreement is either pre-fix data or a bug, and neither deserves to be
- * resolved silently into a number the user will read as fact.
+ * Some entries cover both accounts on purpose, such as a transfer between them
+ * or opening balances split between Cash and Online. Those return null rather
+ * than naming one account for money that sits in two.
  */
 export function groupMoneyType(
   legs: readonly { money_type?: MoneyType | null }[],
@@ -205,7 +204,7 @@ export function moneyTypeSummaryFromTotals(
 
 export function readMoneyTypeSnapshot(): MoneyTypeSnapshot {
   try {
-    const raw = localStorage.getItem(MONEY_TYPE_SNAPSHOT_KEY)
+    const raw = localStorage.getItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY))
     if (!raw) return { online: null, reallife: null }
     const parsed = JSON.parse(raw) as Partial<MoneyTypeSnapshot>
     return {
@@ -219,7 +218,7 @@ export function readMoneyTypeSnapshot(): MoneyTypeSnapshot {
 
 export function writeMoneyTypeSnapshot(snapshot: MoneyTypeSnapshot): void {
   try {
-    localStorage.setItem(MONEY_TYPE_SNAPSHOT_KEY, JSON.stringify(snapshot))
+    localStorage.setItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY), JSON.stringify(snapshot))
   } catch {
     // private mode or blocked storage — the feature still works in memory
   }
@@ -236,7 +235,7 @@ export function writeMoneyTypeSnapshot(snapshot: MoneyTypeSnapshot): void {
  */
 export function clearMoneyTypeSnapshot(): void {
   try {
-    localStorage.removeItem(MONEY_TYPE_SNAPSHOT_KEY)
+    localStorage.removeItem(personalKey(MONEY_TYPE_SNAPSHOT_KEY))
   } catch {
     /* nothing to clear if storage was never available */
   }

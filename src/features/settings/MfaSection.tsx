@@ -94,7 +94,7 @@ export function MfaSection() {
       {view === 'off' && (
         <>
           <p className="mt-1 mb-3 text-sm text-ink-soft">
-            Add a second lock on a public URL — an authenticator code on top of your password.
+            Use a code from your authenticator app along with your password when you log in.
           </p>
           <button
             type="button"

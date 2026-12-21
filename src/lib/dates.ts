@@ -179,3 +179,10 @@ export function fromManilaInput(value: string): string | null {
   if (Number.isNaN(at.getTime()) || toManilaInput(at) !== wall.slice(0, 16)) return null
   return at.toISOString()
 }
+
+/** A day selected without a time is already effective on confirmation. */
+export function dateOnlyInstant(day: string, now = new Date()): string {
+  return day === manilaDayKey(now)
+    ? now.toISOString()
+    : new Date(day + 'T12:00:00+08:00').toISOString()
+}

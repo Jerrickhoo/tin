@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { addRecovery } from './financial'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   acceptFinancialOperation,
@@ -396,3 +397,35 @@ describe('goals on the real local mirror, financial commands and outbox', () => 
     })
   })
 })
+
+it.each([true, false])(
+  'reopens returned purchases with replacement choice %s',
+  async (reserveReturn) => {
+    await income()
+    const g = await goal('Watch', 100000)
+    await saveGoalEvents([reserve(g, 100000)])
+    const purchase = await purchaseFromGoal({
+      goalId: g.goal_id,
+      envelopeId: env.id,
+      amountCentavos: 100000,
+      moneyType: 'online',
+      note: 'Watch',
+    })
+    const refund = await addRecovery({
+      originGroupId: purchase,
+      envelopeId: env.id,
+      amountCentavos: 100000,
+      moneyType: 'online',
+      reserveReturn,
+    })
+    const s = await snapshot()
+    expect(s.goals[0]).toMatchObject({
+      spent: 0,
+      reserved: reserveReturn ? 100000 : 0,
+      remainingTarget: reserveReturn ? 0 : 100000,
+    })
+    expect(s.a.available).toBe(reserveReturn ? 0 : 100000)
+    await changeFinancialStatus(refund, 'void')
+    expect((await snapshot()).goals[0].spent).toBe(100000)
+  },
+)

@@ -75,7 +75,7 @@ describe('useAmountField', () => {
     render(<Field />)
     fireEvent.change(field(), { target: { value: '12' } })
     fireEvent.change(field(), { target: { value: '12a', selectionStart: 3 } })
-    expect(field().value).toBe('12')
+    expect(field().value).toBe('12a')
 
     fireEvent.change(field(), { target: { value: '12.', selectionStart: 3 } })
     expect(field().selectionStart).toBe(3)

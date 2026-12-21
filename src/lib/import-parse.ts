@@ -1,3 +1,4 @@
+import { dateOnlyInstant } from './dates'
 // Delimited-text → StatementRow (ROADMAP 8.2, format-independent half).
 // Pure — no IO, no file reading, no PDF.
 //
@@ -27,6 +28,8 @@ export interface ColumnMapping {
    * this direction. Signed amounts always win over it.
    */
   assumeDirection: 'debit' | 'credit'
+  /** In or out, as chosen by the person for rows that disagree with themselves. */
+  directions?: Readonly<Record<number, 'debit' | 'credit'>>
 }
 
 export interface ParsedTable {
@@ -40,6 +43,8 @@ export interface ParseIssue {
   /** 1-based row number within the data rows, for "row 12: …" messaging. */
   row: number
   reason: string
+  /** Only the direction is unclear, so the person can choose it. */
+  needsDirection?: { amountCentavos: number; description: string }
 }
 
 export interface ParseResult {
@@ -212,25 +217,17 @@ function isRealDate(y: number, m: number, d: number): boolean {
   return d <= new Date(Date.UTC(y, m, 0)).getUTCDate()
 }
 
-/**
- * Statement date → UTC instant, anchored at NOON Manila.
- *
- * Noon, not midnight: statements print a calendar day, and a midnight anchor
- * lands within ±8 h of a day boundary, so any Manila-day grouping downstream
- * would file half the import under the wrong date. Noon is unambiguous.
- * When the text carries a real time, that time is used as-is.
- */
+// Preserve supplied times. Bare dates use the same effective day as manual entries.
 export function parseStatementDate(raw: string, dayFirst: boolean): string | null {
   const s = raw.trim()
   if (s === '') return null
 
   // ISO first — never ambiguous.
-  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(s)
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(.*)$/.exec(s)
   if (iso) {
-    const [, y, m, d, hh, mm, ss] = iso
-    if (!isRealDate(+y, +m, +d)) return null
-    const time = hh ? `${hh}:${mm}:${ss ?? '00'}` : '12:00:00'
-    return new Date(`${y}-${m}-${d}T${time}+08:00`).toISOString()
+    const [, y, m, d, tail] = iso
+    if (!isRealDate(+y, +m, +d) || (tail && !/^[ T].+/.test(tail))) return null
+    return withTime(s.slice(0, 10), tail.slice(1))
   }
 
   // "05 Jan 2026" / "Jan 5, 2026" — month named, so also unambiguous.
@@ -243,7 +240,7 @@ export function parseStatementDate(raw: string, dayFirst: boolean): string | nul
     const day = Number(monthFirst ? named[2] : named[1])
     const year = Number(named[3])
     if (!month || !isRealDate(year, month, day)) return null
-    return withTime(`${year}-${pad2(month)}-${pad2(day)}`, s)
+    return withTime(`${year}-${pad2(month)}-${pad2(day)}`, s.slice(named[0].length))
   }
 
   // Numeric d/m/y — genuinely ambiguous, so the caller's choice decides.
@@ -259,22 +256,25 @@ export function parseStatementDate(raw: string, dayFirst: boolean): string | nul
       ;[day, month] = [month, day]
     }
     if (!isRealDate(year, month, day)) return null
-    return withTime(`${year}-${pad2(month)}-${pad2(day)}`, s)
+    return withTime(`${year}-${pad2(month)}-${pad2(day)}`, s.slice(numeric[0].length))
   }
 
   return null
 }
 
-/** Attach a trailing `HH:MM` from the raw text, else noon Manila. */
-function withTime(dayKey: string, raw: string): string {
-  const t = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i.exec(raw)
-  if (!t) return new Date(`${dayKey}T12:00:00+08:00`).toISOString()
-  let hour = Number(t[1])
-  const meridiem = t[4]?.toLowerCase()
-  if (meridiem === 'pm' && hour < 12) hour += 12
-  if (meridiem === 'am' && hour === 12) hour = 0
-  if (hour > 23) return new Date(`${dayKey}T12:00:00+08:00`).toISOString()
-  return new Date(`${dayKey}T${pad2(hour)}:${t[2]}:${t[3] ?? '00'}+08:00`).toISOString()
+function withTime(dayKey: string, raw: string): string | null {
+  if (!raw.trim()) return dateOnlyInstant(dayKey)
+  const time =
+    /^(\d{1,2}):([0-5]\d)(?::([0-5]\d)(\.\d{1,3})?)?\s*(am|pm)?(Z|[+-](?:0\d|1[0-4]):?[0-5]\d)?$/i.exec(
+      raw.trim(),
+    )
+  if (!time) return null
+  const [, h, m, s = '00', fraction = '', period, zone = '+08:00'] = time
+  let hour = Number(h)
+  if (hour > 23 || (period && (hour < 1 || hour > 12))) return null
+  if (period) hour = (hour % 12) + (period.toLowerCase() === 'pm' ? 12 : 0)
+  const instant = Date.parse(dayKey + 'T' + pad2(hour) + ':' + m + ':' + s + fraction + zone)
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : null
 }
 
 const DEBIT_WORDS = /\b(debit|dr|out|outgoing|sent|payment|paid|purchase|withdraw|transfer out)\b/i
@@ -282,6 +282,7 @@ const CREDIT_WORDS = /\b(credit|cr|in|incoming|received|receive|cash in|deposit|
 
 /** Direction column text → direction, or null when it says nothing useful. */
 export function parseDirection(raw: string): 'debit' | 'credit' | null {
+  if (CREDIT_WORDS.test(raw) && DEBIT_WORDS.test(raw)) return null
   if (CREDIT_WORDS.test(raw)) return 'credit'
   if (DEBIT_WORDS.test(raw)) return 'debit'
   return null
@@ -332,14 +333,32 @@ export function rowsToStatementRows(
       return
     }
     const declared = dirCol >= 0 ? parseDirection(cells[dirCol] ?? '') : null
+    const chosen = mapping.directions?.[rowNo]
+    const description = descCol >= 0 ? (cells[descCol] ?? '').trim() : ''
+    if (
+      !chosen &&
+      ((dirCol >= 0 && cells[dirCol]?.trim() && !declared) ||
+        (amount.signed && declared && declared !== (amount.negative ? 'debit' : 'credit')))
+    ) {
+      issues.push({
+        row: rowNo,
+        reason:
+          'Conflicting or unknown direction. Correct the sign and direction before importing.',
+        needsDirection: { amountCentavos: amount.centavos, description },
+      })
+      return
+    }
     const direction =
-      declared ?? (amount.signed ? (amount.negative ? 'debit' : 'credit') : mapping.assumeDirection)
+      chosen ??
+      declared ??
+      (amount.signed ? (amount.negative ? 'debit' : 'credit') : mapping.assumeDirection)
 
     out.push({
       postedAt,
+      dateOnly: !cells[dateCol].includes(':'),
       amountCentavos: amount.centavos,
       direction,
-      description: descCol >= 0 ? (cells[descCol] ?? '').trim() : '',
+      description,
       sourceRef: refCol >= 0 ? (cells[refCol] ?? '').trim() || null : null,
     })
   })

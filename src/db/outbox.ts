@@ -29,6 +29,7 @@ export type OutboxOp =
   | { op: 'unvoid_group'; groupId: string }
 
 export interface DrainResult {
+  rejected?: boolean
   pushed: number
   /** true when an op failed and still heads the queue — order is sacred, we stop */
   blocked: boolean
@@ -41,16 +42,22 @@ export interface DrainResult {
  * write silently is worse than a visibly stuck queue.
  */
 export async function drainOutbox(execute: (op: OutboxOp) => Promise<void>): Promise<DrainResult> {
+  let rejected = false
   let pushed = 0
   for (;;) {
     const row = await firstOutboxRow()
-    if (!row) return { pushed, blocked: false, error: null }
+    if (!row) return { ...(rejected ? { rejected } : {}), pushed, blocked: false, error: null }
     try {
       await execute(row.payload)
     } catch (err) {
+      if (row.payload.op === 'financial' && (await firstOutboxRow())?.seq !== row.seq) {
+        rejected = true
+        notifyOutboxChanged('drain')
+        continue
+      }
       const message = errorMessage(err, 'sync this change')
       await recordOutboxFailure(row.seq!, message)
-      return { pushed, blocked: true, error: message }
+      return { ...(rejected ? { rejected } : {}), pushed, blocked: true, error: message }
     }
     await deleteOutboxRow(row.seq!)
     notifyOutboxChanged('drain')

@@ -155,7 +155,7 @@ it('retains a split draft across sync and refuses a stale rule revision', async 
     }
   await saveGoalEvents([split])
   open()
-  fireEvent.click(await screen.findByText('Split new parent income'))
+  fireEvent.click(await screen.findByText('Split this envelope’s new income among goals'))
   await screen.findByLabelText('Watch (%)')
   fireEvent.change(screen.getByLabelText('Watch (%)'), { target: { value: '40' } })
   await saveGoalEvents([

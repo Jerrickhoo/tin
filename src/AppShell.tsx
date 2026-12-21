@@ -1,3 +1,5 @@
+import { trackEffectiveTimes } from './lib/reporting-clock'
+import { localDb } from './db/dexie'
 import { OpeningScreen } from './components/OpeningScreen'
 import { errorMessage } from './lib/errors'
 import {
@@ -22,7 +24,8 @@ import { AddSheet } from './features/entries/AddSheet'
 import { ensureSeeded } from './db/seed'
 import { runCatchUp } from './db/recurring'
 import { voidGroup } from './db/entries'
-import { openForUser, recordCheckIn } from './db/dexie'
+import { readLedgerGeneration } from './db/remote'
+import { reconcileGeneration, closeForUser, openForUser, recordCheckIn } from './db/dexie'
 import { manilaDayKey } from './lib/dates'
 import { useReportingClock } from './lib/reporting-clock'
 import {
@@ -47,10 +50,26 @@ const launchShortcut: AddPrefill | undefined =
     : undefined
 
 export function AppShell() {
+  const { session } = useSession()
+  return <OwnerShell key={session?.user.id} />
+}
+function OwnerShell() {
   const reportingDay = manilaDayKey(useReportingClock())
   const { session } = useSession()
   const [version, setVersion] = useState(0)
   const bump = useCallback(() => setVersion((v) => v + 1), [])
+  useEffect(() => {
+    let active = true
+    void localDb()
+      .then((db) => db.entries.where('occurred_at').above(new Date().toISOString()).toArray())
+      .then((rows) => {
+        if (active) trackEffectiveTimes(rows)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [version, reportingDay])
   const ledger = useMemo(() => ({ version, bump }), [version, bump])
 
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -158,6 +177,8 @@ export function AppShell() {
         startSync({ onApplied: bump })
         bump() // mirror may already hold yesterday's data — show it now
         if (!isOffline()) {
+          if (await reconcileGeneration(await readLedgerGeneration())) bump()
+          if (!isCurrent()) return
           await ensureSeeded(owner)
           if (!isCurrent()) return
           await syncNow() // push anything queued from last session, then pull
@@ -195,6 +216,28 @@ export function AppShell() {
     })()
   }, [session, bump, show, noteVisit])
 
+  useEffect(() => {
+    if (!session || readyOwner !== session.user.id) return
+    let current = true
+    async function reconnect() {
+      try {
+        await syncNow()
+        if (!current) return
+        const result = await runCatchUp()
+        if (!current) return
+        if (result.postedCount) bump()
+        for (const warning of result.warnings) show(warning, 'error')
+      } catch (err) {
+        if (current) show(errorMessage(err, 'catch up recurring entries'), 'error')
+      }
+    }
+    window.addEventListener('online', reconnect)
+    return () => {
+      current = false
+      window.removeEventListener('online', reconnect)
+    }
+  }, [session, readyOwner, bump, show])
+
   // The other half of the check-in fix: an installed PWA is frequently still
   // resident from yesterday, so coming back to it is the ONLY signal that a new
   // day started. `visibilitychange` is what sync.ts already keys its own wake-up
@@ -225,6 +268,19 @@ export function AppShell() {
     setSheetOpen(true)
     setSheetNonce((n) => n + 1) // remount the sheet so prefill lands via initial state
   }, [])
+  const [resetCount, setResetCount] = useState(0)
+  useEffect(() => {
+    function onReset() {
+      setToasts([])
+      setSheetOpen(false)
+      setPrefill(undefined)
+      setSheetNonce((n) => n + 1)
+      setResetCount((n) => n + 1)
+      bump()
+    }
+    window.addEventListener('tin-ledger-reset', onReset)
+    return () => window.removeEventListener('tin-ledger-reset', onReset)
+  }, [bump])
   const addSheet = useMemo(() => ({ open }), [open])
 
   // tidy the shortcut param out of the address bar once we've consumed it.
@@ -245,8 +301,10 @@ export function AppShell() {
   useEffect(
     () => () => {
       bootRequest.current = null
+      const owner = bootedFor.current
       bootedFor.current = null
       stopSync()
+      if (owner) void settleSync().then(() => closeForUser(owner))
     },
     [],
   )
@@ -283,7 +341,7 @@ export function AppShell() {
           {/* bottom padding clears the phone tab bar; left padding clears the
               desktop rail, which is out of the flow so it can stay fixed */}
           <div className="pb-24 max-[320px]:pb-40 md:pb-8 md:pl-60">
-            <Outlet />
+            <Outlet key={resetCount} />
           </div>
           <NavBar />
           <AddSheet
@@ -302,7 +360,7 @@ export function AppShell() {
                 key={t.id}
                 role={t.kind === 'error' ? 'alert' : 'status'}
                 aria-atomic="true"
-                className={`sheet-in pointer-events-auto flex items-center gap-3 border-2 px-4 py-2.5 text-sm shadow-[3px_3px_0_0_rgb(0_0_0/0.55)] ${
+                className={`toast-in pointer-events-auto flex items-center gap-3 border-2 px-4 py-2.5 text-sm shadow-[3px_3px_0_0_rgb(0_0_0/0.55)] ${
                   t.kind === 'error'
                     ? 'border-neg/40 bg-raised text-neg'
                     : 'border-line bg-raised text-ink'
@@ -370,7 +428,7 @@ function SyncPill() {
 
   let text: string
   if (!snap.online) {
-    text = snap.pending > 0 ? `Offline · ${snap.pending} queued` : 'Offline — reads are local'
+    text = snap.pending > 0 ? `Offline · ${snap.pending} queued` : 'Offline · Showing saved data'
   } else if (snap.lastError) {
     // "will retry" alone was a half-truth: a permanently rejected op retries
     // forever and blocks the queue. Settings has the discard path now.

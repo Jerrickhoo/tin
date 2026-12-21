@@ -1,8 +1,8 @@
 # Security headers (ROADMAP §3, tightened to a strict allowlist in Phase 7 / 7.2).
 #
 # CSP notes — everything here is self + the one Supabase origin, nothing wider:
-#  - script-src 'self'      : no inline scripts exist (verified); the only <script>
-#                             is the bundled module. This is the directive that
+#  - script-src 'self'      : no inline scripts exist (verified). The two <script>
+#                             files are /app-update.js and the bundled module. This is the directive that
 #                             actually matters, and it stays strict.
 #  - connect-src            : REST/Auth only. wss:// dropped — Tin uses delta-pull,
 #                             never Supabase Realtime, so a websocket origin was

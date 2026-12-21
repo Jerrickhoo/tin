@@ -363,12 +363,12 @@ export function Goals() {
         <>
           <details className="card px-4 py-2 open:space-y-3">
             <summary className="min-h-11 cursor-pointer py-3 font-semibold">
-              Split new parent income
+              Split this envelope’s new income among goals
             </summary>
             <p className="text-sm text-ink-soft">
-              The parent split happens first. These percentages apply only to new income allocated
-              here. Completed one-time goals overflow to free money. Future income keeps the version
-              captured at receipt.
+              Tin splits income across envelopes first. These percentages apply only to new income
+              allocated here. Completed one-time goals overflow to free money. Future income keeps
+              the version captured at receipt.
             </p>
             <SplitForm
               key={`${envelope.id}:${editorVersion}`}

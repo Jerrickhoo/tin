@@ -23,6 +23,14 @@
 // arrived (see `paceCentavos`). A payday on the 12th is not expected to be half
 // gone by the 15th, and a ₱20 top-up moves the mark by about ₱20.
 //
+// Scheduled bills are used money but not paced money. Rent paid on the 1st is
+// the plan working, so counting it against a daily rate called a perfect month
+// "over pace" until the 30th. The mark spreads only what the bills left over.
+//
+// Money moved out (to Savings, or to cover another envelope) leaves the mark on
+// the day it leaves. It shrinks the budget from then on; it is not overspending.
+// An overdraft carried in from last month is paid from the first money in.
+//
 // The fill is never a share of ALL money against the 70/20/10 plan. That was the
 // first version, and it punished a textbook month — see roadmap §11.1.
 //
@@ -31,6 +39,7 @@
 import { manilaDayKey, shiftDayKey } from './dates'
 import type { EntryRow } from './groups'
 import { intentOf, projectFinancial, sumCentavos } from './financial'
+import { formatPHP } from './money'
 
 /**
  * How far back `hasSpending` looks for evidence that an envelope gets spent
@@ -75,13 +84,30 @@ export interface EnvelopePace {
    * a "Stash" category, so every envelope looks spendable from the schema.
    */
   hasSpending: boolean
+  /** Why the envelope is over pace, or null when it is not. */
+  behind: PaceReason | null
 }
+
+/**
+ * The reason shown under "over pace".
+ *
+ * `day`: one day's spending explains at least half of the gap.
+ * `steady`: no single day does, so it compares the daily average with the
+ * even pace, both counted from the day the envelope first had money to pace.
+ */
+export type PaceReason =
+  | { kind: 'day'; dayKey: string; spentCentavos: number }
+  | { kind: 'steady'; averageCentavos: number; paceCentavos: number }
 
 /** The month's spendable days — `selectedDays()` in lib/budget.ts, unchanged. */
 export interface SpendingDays {
   /** every spendable day key in the month, ascending */
   dates: readonly string[]
-  /** how many are left, today included; may be a count the user typed in */
+  /**
+   * How many are left, today included. May be a count the user typed in, which
+   * stays put until they change it. That still divides a balance, but it cannot
+   * be compared with the days already gone, so Home draws no mark for one.
+   */
   remaining: number
 }
 
@@ -125,6 +151,10 @@ function isNewMoney(row: EntryRow): boolean {
  * An overdrawn envelope keeps its real `setAside` with an empty fill. One with
  * nothing to measure (never funded, or still underwater from last month) returns
  * zeroes, because 0/0 is not a width.
+ *
+ * `billChains` are the purchases that paid a scheduled bill, from
+ * `billPaymentChains()` in lib/schedules.ts. They count as used and leave the
+ * mark alone.
  */
 export function envelopePace(
   rows: readonly EntryRow[],
@@ -132,9 +162,15 @@ export function envelopePace(
   balanceCentavos: number,
   todayKey: string,
   days: SpendingDays,
+  billChains: ReadonlySet<string> = new Set(),
 ): EnvelopePace {
   const monthStart = `${todayKey.slice(0, 7)}-01`
   const spendingSince = shiftDayKey(todayKey, -SPENDING_LOOKBACK_DAYS)
+
+  const isBill = (row: EntryRow) => billChains.has(row.financial?.chain_id ?? row.group_id)
+  // A return names the group it came from, not the chain, and the bill may have
+  // been paid in an earlier month, so this looks at every row.
+  const billGroups = new Set(rows.filter(isBill).map((row) => row.group_id))
 
   let hasSpending = false
   const spending: EntryRow[] = []
@@ -158,10 +194,14 @@ export function envelopePace(
   const netMoved = sumCentavos(moves.map((move) => move.centavos))
   // Returns can exceed the month's purchases (a refund for something bought last
   // month). That is extra money to work with, not negative spending.
-  const usedCentavos = sumCentavos([
-    Math.max(0, projectFinancial(spending).netSpendingCentavos),
-    Math.max(0, -netMoved),
-  ])
+  const netSpent = (of: EntryRow[]) => Math.max(0, projectFinancial(of).netSpendingCentavos)
+  const spentCentavos = netSpent(spending)
+  const usedCentavos = sumCentavos([spentCentavos, Math.max(0, -netMoved)])
+  // Bills net of their own returns: whatever everyday spending does not explain.
+  const everyday = spending.filter(
+    (row) => !isBill(row) && !billGroups.has(row.financial?.origin_group_id ?? ''),
+  )
+  const billsCentavos = Math.max(0, spentCentavos - netSpent(everyday))
   const setAsideCentavos = sumCentavos([balanceCentavos, usedCentavos])
   if (setAsideCentavos <= 0) {
     return {
@@ -172,6 +212,7 @@ export function envelopePace(
       paceCentavos: 0,
       pacePct: 0,
       hasSpending,
+      behind: null,
     }
   }
 
@@ -188,17 +229,37 @@ export function envelopePace(
     return run > 0 ? afterToday / run : 0
   }
 
-  // Only the net amount moved in is money to pace, so its days are weighted by
-  // how much came in on each.
-  const movedIn = moves.filter((move) => move.centavos > 0)
-  const grossMovedIn = sumCentavos(movedIn.map((move) => move.centavos))
-  const keptShare = netMoved > 0 ? netMoved / grossMovedIn : 0
-
-  const arrivedLater = sumCentavos(newMoney.map((money) => money.centavos)) + Math.max(0, netMoved)
-  let pace = (setAsideCentavos - arrivedLater) * shareLeft(monthStart)
-  for (const money of newMoney) pace += money.centavos * shareLeft(money.dayKey)
-  for (const move of movedIn) pace += move.centavos * keptShare * shareLeft(move.dayKey)
+  // What the envelope started the month with (negative if it began overdrawn).
+  const arrivedLater = sumCentavos([...newMoney, ...moves].map((money) => money.centavos))
+  const startedWith = balanceCentavos + spentCentavos - arrivedLater
+  // Money moved in or out counts from the day it moved. Moving money out lowers
+  // what has to last from then on, so it is not read as spending too fast.
+  const arrivals = [
+    { dayKey: monthStart, centavos: Math.max(0, startedWith) },
+    ...newMoney,
+    ...moves,
+  ].sort((a, b) => a.dayKey.localeCompare(b.dayKey))
+  // Bills, and any overdraft carried in, are paid from the first money that
+  // comes in. A payday after the rent, or after a red month, is paced in full
+  // for whatever is left of it.
+  let toCover = billsCentavos + Math.max(0, -startedWith)
+  let pace = 0
+  let paced = 0
+  let firstDay: string | null = null
+  for (const { dayKey, centavos } of arrivals) {
+    const covered = Math.min(toCover, Math.max(0, centavos))
+    toCover -= covered
+    pace += (centavos - covered) * shareLeft(dayKey)
+    paced += centavos - covered
+    if (firstDay === null && centavos - covered > 0) firstDay = dayKey
+  }
   const paceCentavos = Math.min(setAsideCentavos, Math.max(0, Math.floor(pace)))
+
+  // The even pace let you use this much by tonight.
+  const allowedCentavos = paced - pace
+  const daysCounted = days.dates.filter(
+    (date) => date >= (firstDay ?? todayKey) && date <= todayKey,
+  ).length
 
   return {
     setAsideCentavos,
@@ -208,5 +269,70 @@ export function envelopePace(
     paceCentavos,
     pacePct: (paceCentavos / setAsideCentavos) * 100,
     hasSpending,
+    behind: whyBehind(
+      everyday,
+      paceCentavos - balanceCentavos,
+      allowedCentavos,
+      daysCounted,
+      netSpent,
+    ),
   }
+}
+
+/**
+ * Find the plainest true reason for being over pace.
+ *
+ * A day gets the blame only if it ran at least half the gap above an ordinary
+ * day. Otherwise the spending is spread out, so the average says it better.
+ */
+function whyBehind(
+  everyday: readonly EntryRow[],
+  gapCentavos: number,
+  allowedCentavos: number,
+  daysCounted: number,
+  netSpent: (rows: EntryRow[]) => number,
+): PaceReason | null {
+  if (gapCentavos <= 0 || daysCounted < 1) return null
+
+  const byDay = new Map<string, EntryRow[]>()
+  for (const row of everyday) {
+    const dayKey = manilaDayKey(new Date(row.occurred_at))
+    byDay.set(dayKey, [...(byDay.get(dayKey) ?? []), row])
+  }
+  const perDay = [...byDay].map(([dayKey, rows]) => ({ dayKey, centavos: netSpent(rows) }))
+  const total = sumCentavos(perDay.map((day) => day.centavos))
+
+  // Biggest day first; the earlier one wins a tie.
+  const biggest = perDay.sort(
+    (a, b) => b.centavos - a.centavos || a.dayKey.localeCompare(b.dayKey),
+  )[0]
+  if (biggest && biggest.centavos > 0) {
+    const ordinaryDay = daysCounted > 1 ? (total - biggest.centavos) / (daysCounted - 1) : 0
+    if (biggest.centavos - ordinaryDay >= gapCentavos / 2)
+      return { kind: 'day', dayKey: biggest.dayKey, spentCentavos: biggest.centavos }
+  }
+  const averageCentavos = Math.floor(total / daysCounted)
+  const paceCentavos = Math.max(0, Math.floor(allowedCentavos / daysCounted))
+  // Rounding can make the two look equal; then there is nothing honest to say.
+  if (averageCentavos <= paceCentavos) return null
+  return { kind: 'steady', averageCentavos, paceCentavos }
+}
+
+const shortDay = new Intl.DateTimeFormat('en-PH', {
+  timeZone: 'Asia/Manila',
+  month: 'short',
+  day: 'numeric',
+})
+
+/** The reason as one plain line, e.g. "Mostly from ₱5,000.00 spent on Jul 5". */
+export function paceReasonText(reason: PaceReason, todayKey: string): string {
+  if (reason.kind === 'steady')
+    return `Averaging ${formatPHP(reason.averageCentavos)} a day; the pace is ${formatPHP(
+      reason.paceCentavos,
+    )}`
+  const when =
+    reason.dayKey === todayKey
+      ? 'today'
+      : `on ${shortDay.format(new Date(`${reason.dayKey}T12:00:00+08:00`))}`
+  return `Mostly from ${formatPHP(reason.spentCentavos)} spent ${when}`
 }

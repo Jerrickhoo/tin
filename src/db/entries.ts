@@ -1,3 +1,4 @@
+import { ledgerSession, checkLedgerSession } from './ledger-session'
 // Ledger data layer, LOCAL-FIRST since Phase 6: every read comes from the
 // Dexie mirror, every write lands in the mirror + outbox atomically and syncs
 // in the background. The §1 rules still hold — append-only, client UUIDs,
@@ -10,7 +11,7 @@ import { splitByLargestRemainder } from '../lib/split'
 import { assertSplittable } from '../lib/shares'
 import { balancesFromEntries } from '../lib/balances'
 import type { EntryRow } from '../lib/groups'
-import type { MoneyType } from '../lib/money-type'
+import { summarizeMoneyTypeTotals, type MoneyType, type MoneyTypeTotals } from '../lib/money-type'
 import { applyLocalInsert, applyLocalUnvoidGroup, applyLocalVoidGroup, localDb } from './dexie'
 import type { NewEntryRow } from './outbox'
 import { financialCapability } from './dexie'
@@ -249,9 +250,18 @@ export async function hasAnyEntries(): Promise<boolean> {
  * `addOpeningBalances` writes and what History already keys its label off.
  */
 export async function hasOpeningBalances(): Promise<boolean> {
+  return (await openingRows()).length > 0
+}
+
+async function openingRows(): Promise<EntryRow[]> {
   const db = await localDb()
   const rows = await db.entries.filter((r) => r.note === OPENING_BALANCE_NOTE).toArray()
-  return rows.some((r) => r.kind === 'adjustment' && r.voided_at === null)
+  return rows.filter((r) => r.kind === 'adjustment' && r.voided_at === null)
+}
+
+/** What the recorded opening balances hold in each account. */
+export async function openingTotals(): Promise<MoneyTypeTotals> {
+  return summarizeMoneyTypeTotals(await openingRows())
 }
 
 /**
@@ -276,7 +286,9 @@ async function insertRows(
   intent?: MovementIntent,
   budget?: { month?: string; expected?: ExpectedEvent },
 ): Promise<void> {
+  const session = ledgerSession
   if (predecessor || budget?.month || budget?.expected || (await financialCapability())) {
+    checkLedgerSession(session)
     if (!rows.length) return
     const id = crypto.randomUUID(),
       at = nowIso()
@@ -317,6 +329,7 @@ async function insertRows(
     })
     return
   }
+  checkLedgerSession(session)
   await applyLocalInsert(rows)
 }
 
@@ -547,14 +560,12 @@ export async function addTransfer(params: {
 /**
  * The opening balance, per envelope.
  *
- * `moneyType` is optional and used to be hardcoded to null, which quietly made
- * this the single largest source of untagged money in the app: opening balances
- * are by definition everything the user already had, so on a young ledger they
- * ARE the balance. Leaving them unclassified meant the money-type card could
- * never account for most of the tin.
+ * Cash and Online are saved together as one entry, so a split wallet needs one
+ * review and one void. Each amount can name its own account. Otherwise it uses
+ * the shared one, where null means the person was not sure.
  */
 export async function addOpeningBalances(
-  amounts: { envelopeId: string; amountCentavos: number }[],
+  amounts: { envelopeId: string; amountCentavos: number; moneyType?: MoneyType | null }[],
   moneyType: MoneyType | null = null,
 ): Promise<string | null> {
   for (const amount of amounts)
@@ -572,7 +583,7 @@ export async function addOpeningBalances(
       amount_centavos: a.amountCentavos,
       note: OPENING_BALANCE_NOTE,
       occurred_at: occurredAt,
-      money_type: moneyType,
+      money_type: a.moneyType === undefined ? moneyType : a.moneyType,
     }))
   if (rows.length === 0) return null
   await insertRows(rows, undefined, 'opening_balance')

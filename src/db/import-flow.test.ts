@@ -66,6 +66,47 @@ describe('statement import against the local ledger', () => {
     await mirrorReplaceCategories(CATEGORIES)
   })
 
+  it('separates providers and refuses to silently drop a changed amount', async () => {
+    const a = { source: 'bank a', defaultCategoryId: food.id }
+    await commitDrafts(await prepareDrafts([row()], a))
+    const credit = row({ amountCentavos: 90000, direction: 'credit' })
+    const other = await prepareDrafts([credit], { source: 'bank b' })
+    expect(other[0].include).toBe(true)
+    await commitDrafts(other)
+    expect((await prepareDrafts([credit], { source: 'bank b' }))[0].status.kind).toBe(
+      'already-imported',
+    )
+    expect((await prepareDrafts([credit], a))[0].status.kind).toBe('possible-duplicate')
+  })
+  it('posts a withdrawal and linked refund once without inventing earnings', async () => {
+    const { setFinancialCapability, localDb } = await import('./dexie')
+    const { projectFinancial } = await import('../lib/financial')
+    await setFinancialCapability(true)
+    const origin = await addExpense({ amountCentavos: 50000, category: food, moneyType: 'online' })
+    const source = { source: 'wallet' }
+    const input = [
+      row({ amountCentavos: 500000 }),
+      row({ sourceRef: 'a2', direction: 'credit', amountCentavos: 30000 }),
+    ]
+    const drafts = await prepareDrafts(input, source)
+    Object.assign(drafts[0], { meaning: 'transfer', envelopeId: food.envelope_id, include: true })
+    Object.assign(drafts[1], {
+      meaning: 'refund',
+      originId: origin,
+      envelopeId: food.envelope_id,
+      include: true,
+    })
+    await commitDrafts(drafts, { moneyType: 'online' })
+    expect(projectFinancial(await (await localDb()).entries.toArray())).toMatchObject({
+      incomeCentavos: 0,
+      netSpendingCentavos: 20000,
+      accountDeltaCentavos: -20000,
+    })
+    expect((await prepareDrafts(input, source)).map((d) => d.status.kind)).toEqual([
+      'already-imported',
+      'already-imported',
+    ])
+  })
   it('classifies a clean statement as all-new and commits it backdated', async () => {
     const drafts = await prepareDrafts([row()], { defaultCategoryId: 'cat-food' })
     expect(drafts[0].status.kind).toBe('new')

@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 
 export async function checkGoalsSql(db) {
   let passed = 0
-  await db.exec('reset role')
+  await db.exec(
+    "reset role; select set_config('request.headers','{}',false); select set_config('request.jwt.claim.sub','',false)",
+  )
   const uid = randomUUID(),
     foreign = randomUUID(),
     env = randomUUID(),
@@ -133,6 +135,19 @@ export async function checkGoalsSql(db) {
   assert.equal(Number(p.goals.find((g) => g.goal_id === goal).reserved), 0)
   assert.equal(Number(p.goals.find((g) => g.goal_id === goal).spent), 20000)
   passed++
+  for (const replace of [false, true]) {
+    const refund = command([], 20000, 'merchant_refund')
+    refund.rows[0].financial.origin_group_id = buy.rows[0].group_id
+    if (replace) refund.rows[0].financial.reserve_return = true
+    await call(refund)
+    const result = await projection()
+    const item = result.goals.find((g) => g.goal_id === goal)
+    assert.equal(Number(item.spent), 0)
+    assert.equal(Number(item.reserved), replace ? 20000 : 0)
+    assert.equal(result.free, replace ? 80000 : 100000)
+    await call({ ...command(), action: 'void', target_group_id: refund.rows[0].group_id })
+    passed += 3
+  }
   await call({ ...command(), action: 'void', target_group_id: buy.rows[0].group_id })
   assert.equal((await projection()).free, 80000)
   passed++
@@ -291,6 +306,9 @@ export async function checkGoalsSql(db) {
     audit: (await db.query('select * from public.ledger_audit')).rows,
   }
   await db.query('select public.reset_account()')
+  await db.exec(
+    "select set_config('request.headers',(current_setting('request.headers')::jsonb || jsonb_build_object('x-tin-owner',auth.uid(),'x-tin-generation','1'))::text,false)",
+  )
   await db.query('insert into public.envelopes(id,name) values($1,$2)', [env, 'Wants'])
   await call({ ...command(), action: 'import', ...backup })
   p = await projection()
@@ -307,7 +325,9 @@ export async function checkGoalsSql(db) {
   await assert.rejects(db.query('select public.goals_capabilities()'))
   passed++
   // Exercise clock skew and future revisions independently of earlier caps.
-  await db.exec('reset role')
+  await db.exec(
+    'reset role; select set_config(\'request.headers\',\'{"x-client-info":"tin-ledger/2","x-tin-goals":"1"}\',false)',
+  )
   const futureOwner = randomUUID(),
     futureEnv = randomUUID(),
     futureGoal = randomUUID()

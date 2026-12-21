@@ -14,7 +14,9 @@
 
 import { supabase } from './supabase'
 import { ActionError } from '../lib/errors'
-import { clearLocalDataForReset } from './dexie'
+import { readLedgerGeneration } from './remote'
+import { ledgerSession } from './ledger-session'
+import { clearLocalDataForReset, reconcileGeneration } from './dexie'
 import { isOffline, resumeSync, suspendSync, syncNow } from './sync'
 import { ensureSeeded } from './seed'
 import { clearUserScopedLocalKeys } from '../lib/local-keys'
@@ -42,6 +44,40 @@ function isMissingFunction(error: { code?: string; message?: string }): boolean 
 
 const asNumber = (value: unknown): number => (typeof value === 'number' ? value : 0)
 
+const UNCOUNTED: ResetSummary = {
+  entries: 0,
+  recurring: 0,
+  categories: 0,
+  envelopes: 0,
+  checkins: 0,
+  streakSaves: 0,
+  uncounted: true,
+}
+
+/** Move this device to the server's ledger. True when it was behind. */
+async function adoptLedger(generation: number): Promise<boolean> {
+  try {
+    return await reconcileGeneration(generation)
+  } catch (err) {
+    throw new ActionError('reset_local', { cause: err })
+  }
+}
+
+/**
+ * The reset failed or its reply was lost. Ask the server which one it was, so
+ * nobody is told to try again after everything was already deleted.
+ */
+async function confirmReset(failure: unknown): Promise<ResetSummary> {
+  let generation: number
+  try {
+    generation = await readLedgerGeneration()
+  } catch {
+    throw new ActionError('reset_unknown', { cause: failure })
+  }
+  if (await adoptLedger(generation)) return UNCOUNTED
+  throw failure
+}
+
 /**
  * Delete everything this account owns, on the server and on this device, then
  * re-seed the starter envelopes and categories so the app is usable again.
@@ -68,28 +104,37 @@ export async function resetAccount(userId: string): Promise<ResetSummary> {
   await suspendSync()
   let resumed = false
   try {
-    const { data, error } = await supabase.rpc('reset_account')
-    if (error) {
-      if (isMissingFunction(error)) throw new ActionError('reset_schema', { cause: error })
-      throw error
-    }
-
-    const counts = (data ?? {}) as Record<string, unknown>
-    const summary: ResetSummary = {
-      entries: asNumber(counts.entries),
-      recurring: asNumber(counts.recurring),
-      categories: asNumber(counts.categories),
-      envelopes: asNumber(counts.envelopes),
-      checkins: asNumber(counts.checkins),
-      streakSaves: asNumber(counts.streak_saves),
-      obligations: asNumber(counts.obligations),
-      audit: asNumber(counts.ledger_audit),
-    }
-
-    try {
-      await clearLocalDataForReset(userId)
-    } catch (err) {
-      throw new ActionError('reset_local', { cause: err })
+    if (ledgerSession?.owner !== userId) throw new Error('Account changed')
+    let summary: ResetSummary
+    if (await adoptLedger(await readLedgerGeneration())) {
+      // Already reset, by an earlier try or another device. Finish the setup
+      // below and do not delete the new ledger as well.
+      summary = UNCOUNTED
+    } else {
+      const { data, error } = await supabase.rpc('reset_account')
+      if (error) {
+        if (isMissingFunction(error)) throw new ActionError('reset_schema', { cause: error })
+        summary = await confirmReset(error)
+      } else {
+        const counts = (data ?? {}) as Record<string, unknown>
+        summary = {
+          entries: asNumber(counts.entries),
+          recurring: asNumber(counts.recurring),
+          categories: asNumber(counts.categories),
+          envelopes: asNumber(counts.envelopes),
+          checkins: asNumber(counts.checkins),
+          streakSaves: asNumber(counts.streak_saves),
+          obligations: asNumber(counts.obligations),
+          audit: asNumber(counts.ledger_audit),
+        }
+        try {
+          if (counts.generation !== ledgerSession.generation + 1)
+            throw new Error('Unverified reset')
+          await clearLocalDataForReset(userId, counts.generation as number)
+        } catch (err) {
+          throw new ActionError('reset_local', { cause: err })
+        }
+      }
     }
     clearUserScopedLocalKeys()
     // Home caches the money-type targets in state and only re-reads on this

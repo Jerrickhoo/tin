@@ -1,3 +1,4 @@
+import { ledgerSession, checkLedgerSession } from './ledger-session'
 import { ActionError } from '../lib/errors'
 import {
   assertPositiveCentavos,
@@ -46,6 +47,14 @@ export function financialMetadata(
 }
 
 export async function commitFinancial(operation: FinancialOperation): Promise<void> {
+  const session = ledgerSession
+  if (
+    operation.action !== 'import' &&
+    operation.rows.some((r) => Date.parse(r.occurred_at) > Date.now())
+  )
+    throw new RangeError(
+      'Choose a date that has already happened. Use Budget or Upcoming for future plans.',
+    )
   await requireFinancialCapability()
   if (operation.schedule_events?.length || operation.audit?.some((a) => a.details.schedules))
     await requireScheduleCapability(
@@ -53,6 +62,7 @@ export async function commitFinancial(operation: FinancialOperation): Promise<vo
         (e) => e.type === 'schedule' && e.cycle !== undefined,
       ),
     )
+  checkLedgerSession(session)
   const db = await localDb(),
     replay = await db.financialJournal.get(operation.id)
   if (replay && !operation.goal_events) {
@@ -98,6 +108,7 @@ export async function commitFinancial(operation: FinancialOperation): Promise<vo
   }
   if (operation.goal_events?.length || operation.audit?.some((a) => a.details.goals))
     await requireGoalCapability()
+  checkLedgerSession(session)
   await applyLocalFinancialOperation(operation)
 }
 
@@ -127,12 +138,13 @@ export async function addAccountTransfer(params: {
   note?: string
   occurredAt?: string
   predecessor?: EntryRow[]
+  statementGroupId?: string
 }): Promise<string> {
   assertPositiveCentavos(params.amountCentavos)
   if (params.from === params.to || !params.envelopeId)
     throw new RangeError('Choose different accounts and an envelope')
   const id = crypto.randomUUID(),
-    groupId = crypto.randomUUID(),
+    groupId = params.statementGroupId ?? crypto.randomUUID(),
     at = new Date().toISOString()
   const metadata = financialMetadata(
     'account_transfer',
@@ -179,6 +191,8 @@ export async function addRecovery(params: {
   moneyType: MoneyType
   originGroupId?: string
   originUnknown?: boolean
+  reserveReturn?: boolean
+  statementGroupId?: string
   obligationId?: string
   note?: string
   occurredAt?: string
@@ -198,11 +212,12 @@ export async function addRecovery(params: {
       )[item.type]
     : 'merchant_refund'
   const id = params.operationId ?? crypto.randomUUID(),
-    groupId = crypto.randomUUID(),
+    groupId = params.statementGroupId ?? crypto.randomUUID(),
     at = new Date().toISOString()
   const meta = financialMetadata(intent, id, at, groupId, {
     origin_group_id: item?.origin_group_id ?? params.originGroupId ?? null,
     obligation_id: item?.id ?? null,
+    ...(params.reserveReturn ? { reserve_return: true } : {}),
     ...(params.originUnknown ? { origin_unknown: true } : {}),
   })
   await commitFinancial({
@@ -237,6 +252,7 @@ export async function addObligation(params: {
   note?: string
   dueOn?: string
   occurredAt?: string
+  statementGroupId?: string
   cash?: { envelopeId: string; moneyType: MoneyType; occurredAt: string }
 }): Promise<string> {
   assertPositiveCentavos(params.amountCentavos)
@@ -244,7 +260,7 @@ export async function addObligation(params: {
     throw new RangeError('A claim against a purchase creates no cash movement')
   const id = crypto.randomUUID(),
     at = new Date().toISOString(),
-    groupId = params.cash ? crypto.randomUUID() : null
+    groupId = params.cash ? (params.statementGroupId ?? crypto.randomUUID()) : null
   const obligation: Obligation = {
     id: crypto.randomUUID(),
     type: params.type,
@@ -298,8 +314,12 @@ export async function changeFinancialStatus(
   reason?: string,
 ): Promise<void> {
   const at = new Date().toISOString()
+  const principal = (
+    await (await localDb()).obligations.where('origin_group_id').equals(groupId).toArray()
+  ).find((o) => o.type !== 'expense_reimbursement' && !o.voided_at)
   await commitFinancial({
     id: crypto.randomUUID(),
+    ...(action === 'void' && principal ? { cancel_obligation_id: principal.id } : {}),
     action,
     recorded_at: at,
     rows: [],

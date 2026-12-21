@@ -44,6 +44,7 @@ export function SavingsTin() {
           </g>
         </g>
         <g
+          className="tin-coin"
           transform="translate(77 27) rotate(-21)"
           stroke="var(--color-accent)"
           fill="var(--color-accent)"
@@ -57,7 +58,11 @@ export function SavingsTin() {
             strokeWidth="2"
           />
         </g>
-        <path d="m47 3 3 10M40 15l3 8M106 14l2 7M107 30l1 4" stroke="var(--color-accent)" />
+        <path
+          className="tin-glint"
+          d="m47 3 3 10M40 15l3 8M106 14l2 7M107 30l1 4"
+          stroke="var(--color-accent)"
+        />
       </g>
     </svg>
   )

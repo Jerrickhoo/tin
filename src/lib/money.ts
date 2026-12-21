@@ -36,56 +36,33 @@ export function parseAmountToCentavos(input: string): number | null {
   return Number(centavos)
 }
 
-/**
- * A sum typed as one field: `"120+45"` → 16500.
- *
- * One purchase is often several prices — two items at a sari-sari store, a fare
- * plus a load top-up — and the alternative to typing the sum is doing the
- * arithmetic in your head first, which is where a mistyped total comes from.
- *
- * A TRAILING `+` IS NOT AN ERROR. `"120+"` is the state the field is in for as
- * long as it takes to reach for the second number, and treating it as invalid
- * would grey the save controls out mid-thought. It parses as 120 and picks up
- * the second term when it arrives.
- *
- * Each term goes through `parseAmountToCentavos`, so every rule that function
- * enforces — two decimals, no signs, no stray commas — holds per term, and the
- * SUM is bounds-checked as well: twelve terms of ₱999,999,999,999.99 each are
- * individually legal and jointly nonsense.
- */
-export function parseAmountExpression(input: string): number | null {
-  const terms = input.split('+').map((term) => term.trim())
-  while (terms.length > 1 && terms[terms.length - 1] === '') terms.pop()
-
+/** Keep the calculation and its preview in integer centavos, including change. */
+function readExpression(input: string) {
+  const tokens = input.trim().split(/([+−-])/)
+  // Preserve the existing "120+" shortcut. A pending subtraction must wait
+  // for the change amount so the full tender cannot be saved by accident.
+  if (tokens.at(-1) === '' && tokens.at(-2) === '+') tokens.splice(-2)
+  const terms: number[] = []
   let total = 0
-  for (const term of terms) {
-    const centavos = parseAmountToCentavos(term)
+  for (let i = 0; i < tokens.length; i += 2) {
+    const centavos = parseAmountToCentavos(tokens[i])
     if (centavos === null) return null
-    total += centavos
+    const signed = i === 0 || tokens[i - 1] === '+' ? centavos : -centavos
+    terms.push(signed)
+    total += signed
+    if (Math.abs(total) > MAX_CENTAVOS) return null
   }
-  return total > MAX_CENTAVOS ? null : total
+  return { total, terms }
 }
 
-/**
- * The individual terms of an expression, for showing the working.
- *
- * Returns null for a single-term amount as well as for an unparseable one: the
- * caller wants this only to render `120 + 45 = ₱165.00`, and there is nothing
- * to show when there is only one number on screen already.
- */
-export function amountExpressionTerms(input: string): number[] | null {
-  if (!input.includes('+')) return null
-  const terms = input.split('+').map((term) => term.trim())
-  while (terms.length > 1 && terms[terms.length - 1] === '') terms.pop()
-  if (terms.length < 2) return null
+export function parseAmountExpression(input: string): number | null {
+  return readExpression(input)?.total ?? null
+}
 
-  const parsed: number[] = []
-  for (const term of terms) {
-    const centavos = parseAmountToCentavos(term)
-    if (centavos === null) return null
-    parsed.push(centavos)
-  }
-  return parsed
+/** Signed amounts for the preview. A single amount needs no working. */
+export function amountExpressionTerms(input: string): number[] | null {
+  const result = readExpression(input)
+  return result && result.terms.length > 1 ? result.terms : null
 }
 
 /* ── Amount input ──────────────────────────────────────────────────────────
@@ -130,16 +107,16 @@ export function collapseAmountLeadingZeros(value: string, caret: number): Amount
   // that, not into what is being built.
   let cursor = 0
 
-  for (const term of value.split('+')) {
+  for (const term of value.split(/([+-])/)) {
     const { whole, rest } = splitTerm(term)
     const trimmed = whole.replace(/^0+(?=\d)/, '')
     const removed = whole.length - trimmed.length
     if (removed > 0 && caret > cursor) nextCaret -= Math.min(removed, caret - cursor)
     out.push(trimmed + rest)
-    cursor += term.length + 1 // + 1 for the '+' that followed it
+    cursor += term.length // Operators are separate tokens.
   }
 
-  return { value: out.join('+'), caret: Math.max(0, nextCaret) }
+  return { value: out.join(''), caret: Math.max(0, nextCaret) }
 }
 
 /** A field edit: the text, and where the caret belongs afterwards. */
@@ -164,62 +141,22 @@ export function centavosToAmountText(centavos: number): string {
   return text.endsWith('.00') ? text.slice(0, -3) : text
 }
 
-/**
- * Text typed, pasted or dictated into the amount field → a valid amount.
- *
- * The field accepted anything and reported the problem afterwards in red, which
- * is a fine contract for a note and a poor one for the one number the app is
- * about: a pasted `₱1,250.00` or a stray letter left the save button quietly
- * dead. Every character that cannot belong is dropped as it arrives — grouping
- * commas included, since the field displays ungrouped digits — and the caret is
- * carried along to wherever its character ended up.
- *
- * Insertion itself is the browser's job now. This only ever removes, so a caret
- * the user placed mid-number survives editing there.
- *
- * `allowPlus` is OPT-IN and only the add sheet takes it. Settings' money targets
- * parse with `parseAmountToCentavos`, so a `+` typed there would sit in the
- * field looking accepted while the value behind it read as null — exactly the
- * silently-dead-save-button failure this function exists to prevent.
- */
+// Strip display formatting only when every term is unambiguous.
 export function sanitizeAmountInput(
   raw: string,
   caret: number,
-  { allowPlus = false }: { allowPlus?: boolean } = {},
+  { allowExpression = false }: { allowExpression?: boolean } = {},
 ): AmountEdit {
   const at = Math.max(0, Math.min(caret, raw.length))
-  let out = ''
-  let outCaret = 0
-  // Both are reset at every '+': the digit and decimal ceilings apply per term,
-  // so "999999999999+50" is two legal amounts rather than one over-long one.
-  let termStart = 0
-  let dotAt = -1
-
-  for (let i = 0; i <= raw.length; i++) {
-    if (i === at) outCaret = out.length
-    if (i === raw.length) break
-    const ch = raw[i]
-    if (ch === '+') {
-      // An empty term means this is a leading '+' or a doubled one. Dropping it
-      // is what keeps "++" from becoming a permanently unparseable field.
-      if (!allowPlus || out.length === termStart) continue
-      out += ch
-      termStart = out.length
-      dotAt = -1
-      continue
-    }
-    if (ch === '.') {
-      if (dotAt >= 0) continue
-      dotAt = out.length
-      out += ch
-      continue
-    }
-    if (ch < '0' || ch > '9') continue
-    if (dotAt >= 0) {
-      if (out.length - dotAt - 1 >= MAX_DECIMALS) continue
-    } else if (out.length - termStart >= MAX_INT_DIGITS) continue
-    out += ch
-  }
-
-  return collapseAmountLeadingZeros(out, outCaret)
+  const terms = allowExpression ? raw.split(/[+−-]/) : [raw]
+  if (
+    terms.some((term, i) => {
+      const amount = term.trim().replace(/^₱\s*/, '')
+      if (!amount) return i !== terms.length - 1 || term.trim() !== ''
+      return !/^(?:\d{0,12}|\d{1,3}(?:,\d{3}){1,3})(?:\.\d{0,2})?$/.test(amount)
+    })
+  )
+    return { value: raw, caret: at }
+  const strip = (s: string) => s.replace(/[₱,\s]/g, '').replace(/−/g, '-')
+  return collapseAmountLeadingZeros(strip(raw), strip(raw.slice(0, at)).length)
 }

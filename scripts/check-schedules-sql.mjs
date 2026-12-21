@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 /** Runs against disposable PostgreSQL; no live credentials or production writes. */
 export async function checkSchedulesSql(db) {
   let passed = 0
-  await db.exec('reset role')
+  await db.exec(
+    "reset role; select set_config('request.headers','{}',false); select set_config('request.jwt.claim.sub','',false)",
+  )
   const uid = randomUUID(),
     other = randomUUID(),
     env = randomUUID(),
@@ -385,6 +387,18 @@ export async function checkSchedulesSql(db) {
     "insert into public.recurring_templates(id,user_id,kind,category_id,amount_centavos,note,day_of_month,next_run_on,money_type) values($1,$2,'expense',$3,29900,'Legacy',1,$4,'online')",
     [template, uid, cat, due],
   )
+  // A client losing its financial push must not be able to skip the due date.
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [uid])
+  await db.exec('set role authenticated')
+  await assert.rejects(
+    db.query(
+      "update public.recurring_templates set next_run_on=next_run_on+interval '1 month' where id=$1",
+      [template],
+    ),
+    { code: 'PT409' },
+  )
+  passed++
+  await db.exec("reset role; select set_config('request.jwt.claim.sub','',false)")
   const legacyGroup = (
     await db.query(
       "select extensions.uuid_generate_v5('5f0be0b2-f0aa-4dcf-9f39-4f4a30e5f524',$1) id",
@@ -476,6 +490,63 @@ export async function checkSchedulesSql(db) {
       ]),
     )
   }
+  // Stopping renewals keeps what is already owed, its hold, and the right to pay it.
+  const stoppedId = randomUUID()
+  const running = {
+    ...definition,
+    ...base('schedule', 'schedule:' + stoppedId, {}),
+    schedule_id: stoppedId,
+    kind: 'subscription',
+    amounts: [1200],
+    fees: [0],
+    purchase_reviewed: false,
+  }
+  const billFor = (date) =>
+    base('occurrence', `due:${stoppedId}:${date.slice(0, 7)}`, {
+      schedule_id: stoppedId,
+      definition_id: running.id,
+      period: date.slice(0, 7),
+      due_on: date,
+      amount_centavos: 1200,
+      fee_centavos: 0,
+    })
+  const owed = billFor(due)
+  const hold = base('reservation', 'reservation:' + owed.key, {
+    occurrence_key: owed.key,
+    amount_centavos: 1200,
+  })
+  await call(command([], 200000))
+  const reservedNow = async () => {
+    await db.exec('reset role')
+    const sum = (await db.query('select public.schedule_reserved($1,$2) n', [uid, env])).rows[0].n
+    await db.exec('set role authenticated')
+    return Number(sum)
+  }
+  const reservedBefore = await reservedNow()
+  await call(command([running, owed, hold]))
+  await call(
+    command([
+      {
+        ...running,
+        ...base('schedule', running.key, {}, running.id),
+        effective_month: next,
+        state: 'paused',
+      },
+    ]),
+  )
+  assert.equal(await reservedNow(), reservedBefore + 1200)
+  passed++
+  await reject(command([billFor(next + '-01')]))
+  const settle = command([], -1200)
+  settle.schedule_events = [
+    base('payment', 'payment:' + settle.rows[0].group_id, {
+      purchase_chain_id: settle.rows[0].group_id,
+      allocations: [{ occurrence_key: owed.key, amount_centavos: 1200 }],
+    }),
+  ]
+  await call(settle)
+  assert.equal(await reservedNow(), reservedBefore)
+  passed++
   // Account reset includes all schedule history and preserved converted templates.
   const resetTables = [
     'entries',

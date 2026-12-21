@@ -1,3 +1,4 @@
+import { personalKey } from './local-keys'
 import { daysBetweenKeys, fromManilaInput, manilaDayKey, shiftDayKey } from './dates'
 import { type EntryRow } from './groups'
 import { type LedgerAudit, type Obligation } from './financial'
@@ -66,9 +67,12 @@ export function defaultReminderPreferences(): ReminderPreferences {
 export function readReminderPreferences(owner: string): ReminderPreferences {
   const defaults = defaultReminderPreferences()
   try {
-    const raw = localStorage.getItem(REMINDER_PREFS_KEY)
+    const raw = localStorage.getItem(personalKey(REMINDER_PREFS_KEY))
     if (!raw)
-      return { ...defaults, balanceChecks: localStorage.getItem(BALANCE_REMINDER_KEY) === '1' }
+      return {
+        ...defaults,
+        balanceChecks: localStorage.getItem(personalKey(BALANCE_REMINDER_KEY)) === '1',
+      }
     const saved = JSON.parse(raw)
     if (saved.owner !== owner || !saved.preferences) return defaults
     const p = saved.preferences
@@ -107,7 +111,7 @@ export function readReminderPreferences(owner: string): ReminderPreferences {
 }
 export function writeReminderPreferences(owner: string, preferences: ReminderPreferences): boolean {
   try {
-    localStorage.setItem(REMINDER_PREFS_KEY, JSON.stringify({ owner, preferences }))
+    localStorage.setItem(personalKey(REMINDER_PREFS_KEY), JSON.stringify({ owner, preferences }))
     window.dispatchEvent(new Event('tin-reminders-changed'))
     return true
   } catch {

@@ -43,6 +43,9 @@ export const WEEK_START_KEY = 'tin.week-start'
 export const BALANCE_REMINDER_KEY = 'tin.balance-reminder'
 export const REMINDER_PREFS_KEY = 'tin.reminder-preferences'
 
+/** Which envelopes show a pace line on Home, by envelope id (lib/pace-preference.ts). */
+export const PACE_LINE_KEY = 'tin.pace-line'
+
 /**
  * Keys that describe the PERSON, and so must not survive a logout.
  *
@@ -66,6 +69,7 @@ export const USER_SCOPED_LOCAL_KEYS = [
   WEEK_START_KEY,
   BALANCE_REMINDER_KEY,
   REMINDER_PREFS_KEY,
+  PACE_LINE_KEY,
 ] as const
 
 /**
@@ -76,9 +80,19 @@ export const USER_SCOPED_LOCAL_KEYS = [
  * — and a second copy of this loop is how one of them ends up a key behind the
  * other after the next feature adds one.
  */
-export function clearUserScopedLocalKeys(): void {
+let activeOwner: string | undefined
+export function setLocalOwner(owner?: string) {
+  activeOwner = owner
+}
+export function personalKey(key: string, owner = activeOwner): string {
+  return owner ? key + '.' + owner : key
+}
+export function clearUserScopedLocalKeys(owner = activeOwner): void {
   try {
-    for (const key of USER_SCOPED_LOCAL_KEYS) localStorage.removeItem(key)
+    for (const key of USER_SCOPED_LOCAL_KEYS) {
+      localStorage.removeItem(personalKey(key, owner))
+      localStorage.removeItem(key)
+    }
   } catch {
     /* private mode — nothing was persisted, so nothing needs clearing */
   }

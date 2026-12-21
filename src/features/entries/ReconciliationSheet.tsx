@@ -154,8 +154,9 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
     <BottomSheet open onClose={onClose} label="Check balance">
       <h2 className="font-display text-sm">Check balance</h2>
       <p className="mt-3 text-xs text-ink-mute">
-        Local ledger including queued writes. {sync.online ? 'Online' : 'Offline'} · {sync.pending}{' '}
-        pending. Another device may have newer activity.
+        {sync.pending > 0 && 'Includes changes saved on this device that haven’t synced yet. '}{' '}
+        {sync.online ? 'Online' : 'Offline'} · {sync.pending} pending. Another device may have newer
+        activity.
       </p>
       {!preview ? (
         <div className="mt-3 flex flex-col gap-3">
@@ -172,9 +173,9 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
             </select>
           </label>
           <label>
-            Observed amount
+            Actual balance
             <input
-              aria-label="Observed amount"
+              aria-label="Actual balance"
               inputMode="decimal"
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
@@ -195,28 +196,28 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
             />
           </label>
           <label>
-            Resolve an unknown difference
+            How should Tin handle the difference?
             <select
               aria-label="Reconciliation method"
               value={method}
               onChange={(event) => setMethod(event.target.value as typeof method)}
               className="mt-1 block w-full bg-base p-2"
             >
-              <option value="adjustment">Explicit balance adjustment</option>
+              <option value="adjustment">Adjust the balance</option>
               <option value="reclassify">
-                Move classification between Not tagged and this account
+                Move money between “Not tagged” and this account without changing the total
               </option>
             </select>
           </label>
           <label>
-            Envelope ownership
+            Which envelope does this affect?
             <select
               aria-label="Reconciliation envelope"
               value={envelope}
               onChange={(event) => setEnvelope(event.target.value)}
               className="mt-1 block w-full bg-base p-2"
             >
-              <option value="">Choose explicitly for a difference</option>
+              <option value="">Choose an envelope if the balances differ</option>
               {envelopes.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name}
@@ -246,7 +247,7 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
       ) : (
         <div className="mt-4 flex flex-col gap-3">
           <p>
-            Expected {formatPHP(preview.check!.expected_centavos)} · Observed{' '}
+            Recorded {formatPHP(preview.check!.expected_centavos)} · Actual{' '}
             {formatPHP(preview.check!.observed_centavos)} · Difference{' '}
             {formatPHP(preview.check!.delta_centavos)}
           </p>
@@ -255,7 +256,7 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
               ? 'Equal balance: save a check event only.'
               : method === 'reclassify'
                 ? 'Reclassifies existing money with two balancing legs. Total wealth and envelope totals stay the same.'
-                : 'Records one labeled adjustment in the selected envelope. Income, spending and the top-up anchor stay unchanged.'}
+                : 'This adjusts the selected envelope’s balance. Your income, spending and last top-up stay the same.'}
           </p>
           <p className="text-sm">
             Envelope:{' '}
@@ -307,7 +308,7 @@ export function ReconciliationSheet({ onClose }: { onClose: () => void }) {
             onClick={() => setPreview(null)}
             className="press rounded border border-line p-3"
           >
-            Change observation
+            Edit balance check
           </button>
         </div>
       )}

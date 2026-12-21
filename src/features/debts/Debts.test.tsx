@@ -220,7 +220,7 @@ it('suppresses seen hints and persists snooze/dismiss/disable across reopen with
   view = open('/recurring', true)
   await screen.findByText('No reminders to show.')
   fireEvent.click(screen.getByRole('button', { name: 'Show again' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss this stage' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss for now' }))
   expect(screen.getByText('No reminders to show.')).toBeDefined()
   const preferences = screen.getByText('Reminders').closest('details')!
   expect(preferences.open).toBe(false)
@@ -238,13 +238,14 @@ it('suppresses seen hints and persists snooze/dismiss/disable across reopen with
     (screen.getByRole('checkbox', { name: 'In-app reminders' }) as HTMLInputElement).checked,
   ).toBe(true)
   expect(screen.queryByText('Owed to me · Sam')).toBeNull()
+  await openForUser('p6')
 })
 it('cancels an unfinished debt without writing money and rejects future actual dates', async () => {
   const close = vi.fn()
   render(<FinancialSheet request={{ mode: 'principal' }} onClose={close} />)
   await screen.findByRole('option', { name: 'Needs' })
   fireEvent.change(screen.getByLabelText('Financial amount'), { target: { value: '100' } })
-  fireEvent.click(screen.getByRole('checkbox', { name: /Opening historical debt/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /This is an existing debt/ }))
   fireEvent.change(screen.getByLabelText(/Date \(Manila/), { target: { value: '2099-12-31' } })
   expect(
     (screen.getByRole('button', { name: 'Confirm financial entry' }) as HTMLButtonElement).disabled,

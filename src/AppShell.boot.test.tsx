@@ -15,7 +15,14 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('./features/auth/useSession', () => ({ useSession: () => ({ session: mocks.session }) }))
 vi.mock('./features/entries/AddSheet', () => ({ AddSheet: () => null }))
-vi.mock('./db/dexie', () => ({ openForUser: mocks.open, recordCheckIn: mocks.visit }))
+vi.mock('./db/dexie', () => ({
+  localDb: async () => ({
+    entries: { where: () => ({ above: () => ({ toArray: async () => [] }) }) },
+  }),
+  closeForUser: vi.fn(),
+  openForUser: mocks.open,
+  recordCheckIn: mocks.visit,
+}))
 vi.mock('./db/seed', () => ({ ensureSeeded: vi.fn() }))
 vi.mock('./db/sync', () => ({
   isOffline: () => true,

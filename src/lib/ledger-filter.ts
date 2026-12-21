@@ -15,8 +15,46 @@
 // Pure — no React, no IO.
 
 import { manilaDayKey } from './dates'
-import type { EntryKind, LedgerGroup } from './groups'
-import { projectFinancial, INTENT_LABELS, intentOf } from './financial'
+import type { EntryRow, LedgerGroup } from './groups'
+import { projectFinancial, INTENT_LABELS, intentOf, type MovementIntent } from './financial'
+
+/** What the money was for. A refund or a loan arrives, but neither is income. */
+export const MOVEMENT_TYPES = [
+  { type: 'income', label: 'Income' },
+  { type: 'purchase', label: 'Purchases' },
+  { type: 'return', label: 'Returns' },
+  { type: 'principal', label: 'Loans and repayments' },
+  { type: 'transfer', label: 'Transfers' },
+  { type: 'adjustment', label: 'Adjustments' },
+] as const
+export type MovementType = (typeof MOVEMENT_TYPES)[number]['type']
+
+const TYPE_OF: Record<MovementIntent, MovementType> = {
+  ordinary_income: 'income',
+  purchase: 'purchase',
+  merchant_refund: 'return',
+  expense_reimbursement: 'return',
+  lend_principal: 'principal',
+  borrow_principal: 'principal',
+  principal_received: 'principal',
+  principal_paid: 'principal',
+  envelope_transfer: 'transfer',
+  account_transfer: 'transfer',
+  account_reclassification: 'transfer',
+  reconciliation: 'adjustment',
+  opening_balance: 'adjustment',
+}
+
+export function movementType(group: LedgerGroup): MovementType {
+  return TYPE_OF[intentOf(group.legs[0])]
+}
+
+/** The part of an entry that belongs to the chosen envelopes. None chosen means all of it. */
+export function legsIn(group: LedgerGroup, envelopeIds: readonly string[]): EntryRow[] {
+  return envelopeIds.length
+    ? group.legs.filter((leg) => envelopeIds.includes(leg.envelope_id))
+    : group.legs
+}
 
 export interface LedgerQuery {
   /** free text: notes, category names, envelope names, and amounts */
@@ -25,8 +63,8 @@ export interface LedgerQuery {
   categoryIds: readonly string[]
   /** empty means every envelope */
   envelopeIds: readonly string[]
-  /** empty means every kind */
-  kinds: readonly EntryKind[]
+  /** empty means every type */
+  types: readonly MovementType[]
   /** inclusive Manila day key ("2026-08-01"), or null for no floor */
   from: string | null
   /** inclusive Manila day key, or null for no ceiling */
@@ -42,7 +80,7 @@ export const EMPTY_QUERY: LedgerQuery = {
   text: '',
   categoryIds: [],
   envelopeIds: [],
-  kinds: [],
+  types: [],
   from: null,
   to: null,
 }
@@ -52,7 +90,7 @@ export function isQueryActive(query: LedgerQuery): boolean {
     query.text.trim() !== '' ||
     query.categoryIds.length > 0 ||
     query.envelopeIds.length > 0 ||
-    query.kinds.length > 0 ||
+    query.types.length > 0 ||
     query.from !== null ||
     query.to !== null
   )
@@ -125,11 +163,11 @@ export function filterGroups(
   const needle = normalize(query.text)
   const categories = new Set(query.categoryIds)
   const envelopes = new Set(query.envelopeIds)
-  const kinds = new Set(query.kinds)
+  const types = new Set(query.types)
   const bounded = query.from !== null || query.to !== null
 
   return groups.filter((group) => {
-    if (kinds.size > 0 && !kinds.has(group.kind)) return false
+    if (types.size > 0 && !types.has(movementType(group))) return false
     if (categories.size > 0) {
       if (!group.legs.some((leg) => leg.category_id !== null && categories.has(leg.category_id))) {
         return false
@@ -174,10 +212,15 @@ export interface ResultTotals {
  * number here disagree with every other number in Tin.
  *
  * Transfers move money without it leaving, so they land in neither total.
+ *
+ * With envelopes chosen, only their share counts. The entry is still shown whole.
  */
-export function totalsFor(groups: readonly LedgerGroup[]): ResultTotals {
+export function totalsFor(
+  groups: readonly LedgerGroup[],
+  envelopeIds: readonly string[] = [],
+): ResultTotals {
   const projection = projectFinancial(
-    groups.filter((group) => !group.voided).flatMap((group) => group.legs),
+    groups.filter((group) => !group.voided).flatMap((group) => legsIn(group, envelopeIds)),
   )
   return {
     groups: groups.length,

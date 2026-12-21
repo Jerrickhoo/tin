@@ -1,3 +1,4 @@
+import { ledgerSession } from './ledger-session'
 import { createClient } from '@supabase/supabase-js'
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
@@ -46,6 +47,13 @@ export const supabase =
   url?.trim() && anonKey?.trim()
     ? createClient(url, anonKey, {
         global: {
+          fetch: (input, init) => {
+            if (!ledgerSession || !String(input).includes('/rest/v1/')) return fetch(input, init)
+            const headers = new Headers(init?.headers)
+            headers.set('x-tin-generation', String(ledgerSession.generation))
+            headers.set('x-tin-owner', ledgerSession.owner)
+            return fetch(input, { ...init, headers })
+          },
           headers: { 'X-Client-Info': 'tin-ledger/2', 'X-Tin-Goals': '1', 'X-Tin-Schedules': '1' },
         },
       })

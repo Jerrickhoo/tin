@@ -53,7 +53,7 @@ it('creates a shared claim without a second expense and then receives a partial 
   const origin = groupEntries(await entries())[0],
     close = vi.fn()
   const view = render(<FinancialSheet request={{ mode: 'claim', origin }} onClose={close} />)
-  await screen.findByText(/Available for this recovery/)
+  await screen.findByText(/Amount left to refund or claim/)
   fireEvent.change(screen.getByLabelText('Financial amount'), { target: { value: '400' } })
   fireEvent.click(screen.getByRole('button', { name: 'Confirm financial entry' }))
   await waitFor(() => expect(close).toHaveBeenCalledOnce())
@@ -121,13 +121,13 @@ it('reviews a 1000 to 900 balance difference and saves one adjustment with its a
   const close = vi.fn()
   render(<ReconciliationSheet onClose={close} />)
   await screen.findByRole('option', { name: 'Needs' })
-  fireEvent.change(screen.getByLabelText('Observed amount'), { target: { value: '900' } })
+  fireEvent.change(screen.getByLabelText('Actual balance'), { target: { value: '900' } })
   fireEvent.change(screen.getByLabelText('Reconciliation envelope'), { target: { value: env } })
   fireEvent.change(screen.getByLabelText('Reconciliation reason'), {
     target: { value: 'Counted wallet' },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Review difference' }))
-  await screen.findByText(/Expected ₱1,000.00/)
+  await screen.findByText(/Recorded ₱1,000.00/)
   expect(await entries()).toHaveLength(1) // preview creates no money
   fireEvent.click(screen.getByRole('button', { name: 'Confirm reviewed balance' }))
   await waitFor(() => expect(close).toHaveBeenCalledOnce())
@@ -153,7 +153,7 @@ it('keeps observation inputs and forces re-review when the ledger changes after 
     </ToastContext.Provider>,
   )
   await screen.findByRole('option', { name: 'Needs' })
-  fireEvent.change(screen.getByLabelText('Observed amount'), { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('Actual balance'), { target: { value: '0' } })
   fireEvent.change(screen.getByLabelText('Reconciliation reason'), {
     target: { value: 'Counted wallet' },
   })
@@ -165,7 +165,7 @@ it('keeps observation inputs and forces re-review when the ledger changes after 
   await waitFor(() =>
     expect(show).toHaveBeenCalledWith(expect.stringContaining('ledger changed'), 'error'),
   )
-  expect((screen.getByLabelText('Observed amount') as HTMLInputElement).value).toBe('0')
+  expect((screen.getByLabelText('Actual balance') as HTMLInputElement).value).toBe('0')
   expect(await entries()).toHaveLength(1)
 })
 it('records an opening historical debt without fabricating cash', async () => {

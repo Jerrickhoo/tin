@@ -201,20 +201,39 @@ export function scheduleFunds(rows: readonly EntryRow[], audit: readonly LedgerA
     }
     return envelopes.get(key)!
   }
+  // Consume backing once in the stable due-date/key order, before any UI filter.
+  const backing = new Map<string, number>()
+  const due = projectSchedules(rows, audit, now)
+  const pools = new Map<string, number>()
+  for (const item of due) {
+    const key = item.definition.envelope_id
+    pools.set(key, sumCentavos([pools.get(key) ?? free(key), item.reserved]))
+  }
+  for (const item of due) {
+    const key = item.definition.envelope_id
+    const pool = Math.max(0, pools.get(key) ?? 0)
+    const amount = Math.min(pool, item.reserved)
+    backing.set(item.occurrence.key, amount)
+    pools.set(key, pool - amount)
+  }
+  function backed(item: ReturnType<typeof projectSchedules>[number]) {
+    return backing.get(item.occurrence.key) ?? 0
+  }
   function check(item: ReturnType<typeof projectSchedules>[number], stale = false) {
     const account = balance(item.definition.money_type)
-    const budget = sumCentavos([free(item.definition.envelope_id), item.reserved])
+    const budget = sumCentavos([Math.max(0, free(item.definition.envelope_id)), backed(item)])
     return {
       account,
       budget,
       untagged,
       stale,
-      affordable: !stale && account >= item.remaining && budget >= item.remaining,
+      backed: backed(item),
+      affordable: !untagged && !stale && account >= item.remaining && budget >= item.remaining,
       accountShortfall: Math.max(0, item.remaining - account),
       budgetShortfall: Math.max(0, item.remaining - budget),
     }
   }
-  return { check, balance, free }
+  return { check, balance, free, backed, untagged }
 }
 
 /** P4 owns allocation execution; Upcoming reads its existing rule/month key. */

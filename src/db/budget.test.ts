@@ -235,5 +235,5 @@ it('restores v3 offline with remapped envelopes, rejects orphaned budget links, 
   expect(receiptMonth(restored.rows[0], restored.audit)).toBe('2026-11')
   await openForUser('different-owner')
   expect((await snapshot()).audit).toHaveLength(0)
-  expect(await db.meta.get('budget_version')).toBeUndefined()
+  expect(await (await localDb()).meta.get('budget_version')).toBeUndefined()
 })

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
+import { useSession } from '../auth/useSession'
 import { formatPHP, parseAmountToCentavos } from '../../lib/money'
 import { splitByLargestRemainder } from '../../lib/split'
 
@@ -14,6 +15,7 @@ const ENVELOPES = [
 const SHARES = ENVELOPES.map((e) => e.shareBp)
 
 export function SplitPreview() {
+  const { session, loading } = useSession()
   const [input, setInput] = useState('')
   const centavos = useMemo(() => parseAmountToCentavos(input), [input])
   const parts = useMemo(
@@ -31,7 +33,7 @@ export function SplitPreview() {
 
       <section className="rounded-2xl border border-line bg-raised p-4">
         <label htmlFor="amount" className="text-sm text-ink-soft">
-          If income lands in your GCash…
+          Enter an income amount (₱)
         </label>
         <input
           id="amount"
@@ -44,7 +46,7 @@ export function SplitPreview() {
         />
         {invalid && (
           <p className="mt-2 text-center text-sm text-neg">
-            Amounts take up to two decimals — centavos are the atom here.
+            Enter an amount with up to two decimal places, like 250.50.
           </p>
         )}
       </section>
@@ -72,17 +74,16 @@ export function SplitPreview() {
 
       <footer className="text-center text-sm text-ink-mute">
         {parts && centavos !== null ? (
-          <p>
-            {formatPHP(centavos)} in · {formatPHP(parts.reduce((a, b) => a + b, 0))} out — every
-            centavo lands in an envelope.
-          </p>
+          <p>{formatPHP(centavos)} split across three envelopes.</p>
         ) : (
-          <p>Largest-remainder split · unit-tested · no floats anywhere.</p>
+          <p>See how your income splits into 70% Needs, 20% Savings and 10% Wants.</p>
         )}
         <p className="mt-2">
-          <Link to="/" className="text-accent">
-            ← to your envelopes
-          </Link>
+          {!loading && (
+            <Link to={session ? '/' : '/login'} className="text-accent">
+              {session ? '← to your envelopes' : 'Back to login'}
+            </Link>
+          )}
         </p>
       </footer>
     </main>

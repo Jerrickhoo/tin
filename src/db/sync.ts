@@ -6,6 +6,7 @@ import { errorMessage } from '../lib/errors'
 
 import { advanceCursor, pullWindowStart } from '../lib/sync-rules'
 import {
+  reconcileGeneration,
   getCursor,
   markCheckInsSynced,
   mirrorMergeCheckIns,
@@ -17,8 +18,10 @@ import {
   mirrorLedgerPull,
 } from './dexie'
 import type { EntryRow } from '../lib/groups'
-import { drainOutbox, type OutboxOp } from './outbox'
+import { drainOutbox, type DrainResult, type OutboxOp } from './outbox'
 import * as remote from './remote'
+import { ensureSeeded } from './seed'
+import { ledgerSession } from './ledger-session'
 import { syncWeekPreference } from './week-preference'
 
 const PULL_PAGE_SIZE = 1000
@@ -96,6 +99,37 @@ async function pullEntries(): Promise<{ rows: EntryRow[]; cursor: string | null 
   return { rows, cursor: newCursor }
 }
 
+/** The server refused a request because this account was reset elsewhere. */
+function isStaleLedger(error: unknown): boolean {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } }
+  return code === 'PT409' || cause?.code === 'PT409'
+}
+
+/** Check the server again. True when an old ledger was set aside. */
+async function leaveOldLedger(): Promise<boolean> {
+  try {
+    return await reconcileGeneration(await remote.readLedgerGeneration())
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Let one tab send the queue at a time. All tabs share one saved queue, so
+ * without this each tab would send the same entry.
+ */
+async function drainAlone(): Promise<DrainResult> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  const owner = ledgerSession?.owner
+  if (!locks || !owner) return drainOutbox(executeOp)
+  return locks.request(`tin-send:${owner}`, async () =>
+    // The account may have changed while this tab waited for its turn.
+    stopped || ledgerSession?.owner !== owner
+      ? { pushed: 0, blocked: false, error: null }
+      : drainOutbox(executeOp),
+  )
+}
+
 async function runOnce(): Promise<void> {
   if (stopped) return
   if (isOffline()) {
@@ -105,10 +139,14 @@ async function runOnce(): Promise<void> {
   patchSnapshot({ online: true, syncing: true })
   let changed = false
   try {
-    const drained = await drainOutbox(executeOp)
+    const generation = await remote.readLedgerGeneration()
+    changed = await reconcileGeneration(generation)
+    if (stopped) return
+    const drained = await drainAlone()
+    if (stopped) return
     // A rejected financial command may have rolled back even if the following
     // network pull fails. The UI must re-project that rollback immediately.
-    changed = drained.blocked
+    changed = changed || drained.blocked || !!drained.rejected
     const pulled = await pullEntries()
     const financial = (await remote.probeFinancialCapability())
       ? await remote.pullFinancialState()
@@ -128,12 +166,32 @@ async function runOnce(): Promise<void> {
       await markCheckInsSynced(pendingCheckIns)
     }
 
-    const [envelopes, categories, streakSaves, checkIns] = await Promise.all([
+    const [firstEnvelopes, firstCategories, streakSaves, checkIns] = await Promise.all([
       remote.pullEnvelopes(),
       remote.pullCategories(),
       remote.pullStreakSaves(),
       remote.pullCheckIns(),
     ])
+    let envelopes = firstEnvelopes
+    let categories = firstCategories
+    // A reset can be cut off before the starter set is complete.
+    // Finish that here so the account is usable without a reload.
+    if (
+      (envelopes.length === 0 || categories.length === 0) &&
+      ledgerSession &&
+      ledgerSession.generation > 0
+    ) {
+      await ensureSeeded(ledgerSession.owner)
+      ;[envelopes, categories] = await Promise.all([
+        remote.pullEnvelopes(),
+        remote.pullCategories(),
+      ])
+    }
+    if (await reconcileGeneration(await remote.readLedgerGeneration())) {
+      changed = true
+      dirty = true
+      return
+    }
     changed = (await mirrorLedgerPull({ ...pulled, financial, envelopes, categories })) || changed
     // Compared before writing, because this mirror always replaces (including
     // with nothing) — so "did anything change" cannot be inferred from the
@@ -158,7 +216,12 @@ async function runOnce(): Promise<void> {
       lastSyncedAt: drained.blocked ? undefined : Date.now(),
     })
   } catch (err) {
-    patchSnapshot({ lastError: errorMessage(err, 'sync your data') })
+    // A reset on another device can stop this pass halfway. Set the old ledger
+    // aside and run again now, rather than waiting for the next tap.
+    if (!stopped && isStaleLedger(err) && (await leaveOldLedger())) {
+      changed = true
+      dirty = true
+    } else patchSnapshot({ lastError: errorMessage(err, 'sync your data') })
   } finally {
     // the database can vanish under us (logout wipes it), and a throw from the
     // bookkeeping read would mask whatever the sync itself was reporting
@@ -169,8 +232,8 @@ async function runOnce(): Promise<void> {
       /* db closed or gone — the count is cosmetic, the sync result is not */
     }
     patchSnapshot({ syncing: false, pending })
+    if (changed && !stopped) onApplied?.()
   }
-  if (changed && !stopped) onApplied?.()
 }
 
 let inFlight: Promise<void> | null = null
@@ -223,7 +286,13 @@ export function startSync(opts: { onApplied: () => void }): void {
   onApplied = opts.onApplied
   // Boot can stay offline and skip syncNow entirely. Publish this owner's
   // saved queue without waiting for a new write or connectivity event.
-  patchSnapshot({ online: !isOffline(), pending: 0, syncing: false, lastError: null })
+  patchSnapshot({
+    online: !isOffline(),
+    pending: 0,
+    syncing: false,
+    lastError: null,
+    lastSyncedAt: undefined,
+  })
   let active = true
   const refreshPending = () => {
     void outboxCount()

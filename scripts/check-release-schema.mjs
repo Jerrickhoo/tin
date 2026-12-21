@@ -22,6 +22,9 @@ export async function checkReleaseSchema(config, request = fetch) {
     'budget_capabilities',
     'goals_capabilities',
     'schedules_capabilities',
+    'subscription_cycles_capabilities',
+    'ledger_generation_capabilities',
+    'correction_capabilities',
   ]) {
     const response = await request(`${url}/rest/v1/rpc/${name}`, {
       method: 'POST',
@@ -51,7 +54,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url))
     .then(() => console.log('Release schema prerequisites passed (read-only public-key checks).'))
     .catch(() => {
       console.error(
-        'Release schema prerequisites failed. Verify backend configuration and migrations 007–011 before publishing.',
+        'Release schema prerequisites failed. Verify backend configuration and migrations 007–017 before publishing.',
       )
       process.exitCode = 1
     })

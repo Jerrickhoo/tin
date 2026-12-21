@@ -473,6 +473,16 @@ export function commitmentReserved(
       .map((o) => o.reserved),
   )
 }
+/**
+ * Purchase chains that paid a scheduled bill. A chain rather than a group, so a
+ * corrected payment stays a payment.
+ */
+export function billPaymentChains(audit: readonly LedgerAudit[]): Set<string> {
+  const chains = new Set<string>()
+  for (const e of scheduleHeads(audit).values())
+    if (e.type === 'payment') chains.add(e.purchase_chain_id)
+  return chains
+}
 /** Full-history validation also runs before import and before publishing a pull. */
 export function validateScheduleHistory(
   audit: readonly LedgerAudit[],

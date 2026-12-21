@@ -284,11 +284,11 @@ export function Budget() {
                   </strong>
                 </span>
                 <span className="text-sm text-accent">
-                  {received.length} {received.length === 1 ? 'receipt' : 'receipts'}
+                  {received.length} {received.length === 1 ? 'income entry' : 'income entries'}
                 </span>
               </summary>
               <p className="mt-2 text-sm text-ink-soft">
-                Already in your accounts. Moving a receipt changes its budget month only.
+                Already in your accounts. Moving an income entry changes its budget month only.
               </p>
               {received.map((rows) => (
                 <Receipt
@@ -395,7 +395,7 @@ export function Budget() {
                     className="inline-block py-3 text-accent"
                     to={'/history?receipt=' + r.event.receipt_chain_id}
                   >
-                    View receipt &amp; voids
+                    View income &amp; voids
                   </Link>
                 ) : (
                   <p>Canceled · no money moved</p>
@@ -471,7 +471,7 @@ export function Budget() {
             ) : (
               <p>
                 {review.type === 'assignment'
-                  ? `Move the entire receipt to ${monthLabel(review.month)}? ${review.month > currentMonth ? 'The money will be held until then. ' : ''}Your account balance and receipt date stay the same.`
+                  ? `Move the entire income entry to ${monthLabel(review.month)}? ${review.month > currentMonth ? 'The money will be held until then. ' : ''}Your account balance and receipt date stay the same.`
                   : `Save spending days for ${envelope?.name}? Your weekly schedule repeats. ${review.remaining_days === null ? 'Date changes apply only to ' + monthLabel(review.month) + '.' : 'The count stays at ' + review.remaining_days + ' for ' + monthLabel(review.month) + ' until you change it.'}`}
               </p>
             )}
@@ -540,7 +540,7 @@ function Receipt({
   return (
     <article className="mt-3 border-t border-line pt-3">
       <p className="font-semibold">
-        {first.note || 'Income receipt'} ·{' '}
+        {first.note || 'Income entry'} ·{' '}
         {formatPHP(sumCentavos(rows.map((r) => r.amount_centavos)))}
       </p>
       <p className="mt-1 text-sm text-ink-soft">
@@ -554,7 +554,7 @@ function Receipt({
         className="mt-2 inline-block text-sm text-accent underline"
         to={`/history?receipt=${first.financial?.chain_id ?? first.group_id}`}
       >
-        View this actual receipt
+        View income in History
       </Link>
       <details className="report-details">
         <summary className="text-sm text-ink-soft">Move to another month</summary>

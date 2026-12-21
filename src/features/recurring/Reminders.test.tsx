@@ -148,7 +148,7 @@ it('shows only unpaid subscription renewals in the Home widget and opens the das
   open()
   const widget = await screen.findByRole('link', { name: /Upcoming subscriptions/ })
   expect(widget.getAttribute('href')).toBe('/recurring?view=subscriptions')
-  expect(widget.textContent).toContain('₱30.00 reserved · ₱20.00 unreserved')
+  expect(widget.textContent).toContain('₱30.00 reserved · ₱0.00 backed · ₱50.00 uncovered')
   const paid = auditWithSchedules(saved, [
     {
       id: crypto.randomUUID(),

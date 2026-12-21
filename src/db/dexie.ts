@@ -4,10 +4,8 @@
 //      ignore duplicate ids (so a deterministic recurring re-post can't
 //      resurrect a voided entry), voids only touch not-yet-voided rows.
 //   2. Pulled rows overwrite unconditionally — the server is the truth.
-// The database is owned by one user at a time; opening it for a different
-// account wipes everything first (a shared laptop must never show a stale
-// mirror of someone else's money).
-
+import { setLocalOwner, clearUserScopedLocalKeys } from '../lib/local-keys'
+import { bindLedger, ledgerSession } from './ledger-session'
 import Dexie, { type EntityTable } from 'dexie'
 import type { EntryRow } from '../lib/groups'
 import type { OutboxOp } from './outbox'
@@ -25,7 +23,8 @@ import {
 import { ActionError } from '../lib/errors'
 import { validateBudgetHistory, validateBudgetChange } from '../lib/budget'
 import { validateGoalHistory, validateGoalOperation } from '../lib/goal-operations'
-import { validateScheduleHistory } from '../lib/schedules'
+import { goalEvents } from '../lib/goals'
+import { scheduleEvents, validateScheduleHistory } from '../lib/schedules'
 import { validateScheduleOperation } from '../lib/schedule-operations'
 
 export interface FinancialJournal {
@@ -35,6 +34,7 @@ export interface FinancialJournal {
   before: EntryRow[]
   beforeObligations?: Obligation[]
   beforeAudit?: LedgerAudit[]
+  rejection?: string
   dependencies?: string[]
 }
 
@@ -92,6 +92,7 @@ export interface CheckInRow extends PulledCheckIn {
 }
 
 export interface OutboxRow {
+  generation?: number
   seq?: number
   created_at: string
   attempts: number
@@ -116,8 +117,12 @@ class TinDb extends Dexie {
   audit!: EntityTable<LedgerAudit, 'id'>
   financialJournal!: EntityTable<FinancialJournal, 'id'>
 
-  constructor() {
-    super('tin-local')
+  recovery!: EntityTable<
+    { id: string; generation: number; queue: OutboxRow[]; drafts: FinancialJournal[] },
+    'id'
+  >
+  constructor(name = 'tin-local') {
+    super(name)
     this.version(1).stores({
       entries: 'id, group_id, occurred_at, [occurred_at+id]',
       envelopes: 'id, sort_order',
@@ -142,6 +147,7 @@ class TinDb extends Dexie {
       audit: 'id, group_id',
       financialJournal: 'id, status',
     })
+    this.version(5).stores({ recovery: 'id' })
   }
 }
 
@@ -164,18 +170,68 @@ export function localDb(): Promise<TinDb> {
   return gate
 }
 
-/** Idempotent; called on login. A different owner means wipe-then-adopt. */
+function detach() {
+  current?.close()
+  current = null
+  bindLedger()
+  setLocalOwner()
+  gate = new Promise<TinDb>((resolve) => {
+    resolveGate = resolve
+  })
+}
+export function closeForUser(owner: string) {
+  return serializeLifecycle(async () => {
+    if (ledgerSession?.owner === owner) detach()
+  })
+}
+
+// Upgrade in place. Version 5 prevents older wipe-on-switch clients
+// from opening the legacy store. Never adopt unowned records.
 export function openForUser(userId: string): Promise<void> {
   return serializeLifecycle(async () => {
-    const db = current ?? (current = new TinDb())
-    await db.transaction('rw', db.tables, async () => {
-      const owner = await db.meta.get('owner')
-      if (owner && owner.value !== userId)
-        await Promise.all(db.tables.map((table) => table.clear()))
-      await db.meta.put({ key: 'owner', value: userId })
-    })
-    resolveGate(db)
+    if (!userId) throw new Error('Missing account')
+    if (current?.isOpen() && ledgerSession?.owner === userId) return
+    if (current) detach()
+    let db = new TinDb()
+    try {
+      if ((await db.meta.get('owner'))?.value !== userId) {
+        db.close()
+        db = new TinDb('tin-local:' + userId)
+      }
+      const generation = await db.transaction('rw', db.tables, async () => {
+        const owner = await db.meta.get('owner')
+        if (owner?.value !== userId) {
+          if (owner || (await Promise.all(db.tables.map((t) => t.count()))).some(Boolean))
+            throw new Error('Local records have no verified owner. Keep this device for recovery.')
+          await db.meta.put({ key: 'owner', value: userId })
+        }
+        return Number((await db.meta.get('generation'))?.value ?? 0)
+      })
+      current = db
+      setLocalOwner(userId)
+      bindLedger({ owner: userId, generation })
+      resolveGate(db)
+    } catch (error) {
+      db.close()
+      throw error
+    }
   })
+}
+
+/**
+ * Records left by a very old version that never noted whose they were.
+ * They are counted so the person knows, but never opened for any account.
+ */
+export async function unownedRecordCount(): Promise<number> {
+  const legacy = 'tin-local'
+  if (current?.name === legacy || !(await Dexie.exists(legacy))) return 0
+  const db = new TinDb(legacy)
+  try {
+    if (await db.meta.get('owner')) return 0
+    return (await db.entries.count()) + (await db.outbox.count())
+  } finally {
+    db.close()
+  }
 }
 
 /** How much of this account is on this device, per table. */
@@ -235,55 +291,58 @@ export async function localRowCounts(): Promise<LocalRowCounts> {
  * contradict it. Clearing it makes the next pull start from the beginning of a
  * now-empty ledger, which is exactly the truth.
  */
-export async function clearLocalDataForReset(userId: string): Promise<void> {
+export async function clearLocalDataForReset(userId: string, next?: number): Promise<void> {
   const db = await localDb()
-  await db.transaction(
-    'rw',
-    [
-      db.entries,
-      db.envelopes,
-      db.categories,
-      db.streakSaves,
-      db.checkIns,
-      db.outbox,
-      db.meta,
-      db.obligations,
-      db.audit,
-      db.financialJournal,
-    ],
-    async () => {
-      await Promise.all([
-        db.entries.clear(),
-        db.envelopes.clear(),
-        db.categories.clear(),
-        db.streakSaves.clear(),
-        db.checkIns.clear(),
-        // Queued writes die here, and that is the point rather than a casualty:
-        // every one of them is an insert or a void against a ledger that no
-        // longer exists. Pushing them after the reset would resurrect exactly
-        // the money the user just asked to be rid of. The UI warns first.
-        db.outbox.clear(),
-        db.meta.clear(),
-        db.obligations.clear(),
-        db.audit.clear(),
-        db.financialJournal.clear(),
-      ])
-      await db.meta.put({ key: 'owner', value: userId })
-    },
-  )
-  // The badge is counting a queue that is now empty; nothing else listens for a
-  // drain it did not cause, so this is purely to stop the pill lying.
+  const previous = ledgerSession
+  if (previous?.owner !== userId) throw new Error('Account changed')
+  await db.transaction('rw', db.tables, async () => {
+    const stored = Number((await db.meta.get('generation'))?.value ?? 0)
+    if (next !== undefined && next < stored) throw new Error('Ledger changed. Refresh and retry.')
+    if (next !== undefined && next === stored) return
+    if (next !== undefined) {
+      const queue = await db.outbox.toArray()
+      const drafts = await db.financialJournal
+        .where('status')
+        .anyOf('pending', 'conflict')
+        .toArray()
+      if (queue.length || drafts.length)
+        await db.recovery.add({ id: new Date().toISOString(), generation: stored, queue, drafts })
+    }
+    await Promise.all(db.tables.filter((t) => t.name !== 'recovery').map((t) => t.clear()))
+    await db.meta.put({ key: 'owner', value: userId })
+    await db.meta.put({ key: 'generation', value: String(next ?? previous.generation) })
+  })
+  if (previous !== ledgerSession) throw new Error('Account changed')
+  bindLedger({ owner: userId, generation: next ?? previous.generation })
+  clearUserScopedLocalKeys(userId)
+  if (next !== undefined && typeof window !== 'undefined')
+    window.dispatchEvent(new Event('tin-ledger-reset'))
   notifyOutboxChanged('drain')
 }
 
-/** Logout hygiene (ROADMAP 6.6): delete the whole database, re-arm the gate. */
+export async function reconcileGeneration(next: number) {
+  if (!ledgerSession || !Number.isSafeInteger(next) || next < ledgerSession.generation)
+    throw new Error('Cannot verify the current ledger. Refresh and retry.')
+  if (next === ledgerSession.generation) {
+    await checkGeneration(await localDb())
+    return false
+  }
+  await clearLocalDataForReset(ledgerSession.owner, next)
+  return true
+}
+
+async function checkGeneration(db: TinDb) {
+  const generation = Number((await db.meta.get('generation'))?.value ?? 0)
+  if (db !== current || ledgerSession?.generation !== generation)
+    throw new Error('This ledger changed in another tab. Refresh before saving.')
+  return generation
+}
+
 export function wipeLocalDb(): Promise<void> {
   return serializeLifecycle(async () => {
-    const db = current ?? new TinDb()
-    current = null
-    gate = new Promise<TinDb>((resolve) => {
-      resolveGate = resolve
-    })
+    const db = current
+    if (!db) return
+    detach()
     await db.delete()
   })
 }
@@ -329,10 +388,11 @@ export async function applyLocalInsert(
   if (rows.some((row) => row.financial))
     throw new RangeError('Classified entries require an atomic financial operation')
   const full: EntryRow[] = rows.map((r) => ({ ...r, voided_at: null, void_reason: null }))
-  await db.transaction('rw', db.entries, db.outbox, async () => {
+  await db.transaction('rw', db.entries, db.outbox, db.meta, async () => {
     await mirrorInsertIgnoringDuplicates(db, full)
     assertLedgerBounds(await db.entries.toArray())
     await db.outbox.add({
+      generation: await checkGeneration(db),
       created_at: new Date().toISOString(),
       attempts: 0,
       last_error: null,
@@ -348,13 +408,14 @@ export async function applyLocalVoidGroup(
   reason: string | null,
 ): Promise<void> {
   const db = await localDb()
-  await db.transaction('rw', db.entries, db.outbox, async () => {
+  await db.transaction('rw', db.entries, db.outbox, db.meta, async () => {
     await db.entries
       .where('group_id')
       .equals(groupId)
       .and((r) => r.voided_at === null)
       .modify({ voided_at: voidedAt, void_reason: reason })
     await db.outbox.add({
+      generation: await checkGeneration(db),
       created_at: new Date().toISOString(),
       attempts: 0,
       last_error: null,
@@ -378,13 +439,14 @@ export async function applyLocalVoidGroup(
  */
 export async function applyLocalUnvoidGroup(groupId: string): Promise<void> {
   const db = await localDb()
-  await db.transaction('rw', db.entries, db.outbox, async () => {
+  await db.transaction('rw', db.entries, db.outbox, db.meta, async () => {
     await db.entries
       .where('group_id')
       .equals(groupId)
       .and((r) => r.voided_at !== null)
       .modify({ voided_at: null, void_reason: null })
     await db.outbox.add({
+      generation: await checkGeneration(db),
       created_at: new Date().toISOString(),
       attempts: 0,
       last_error: null,
@@ -398,7 +460,15 @@ export async function applyLocalUnvoidGroup(groupId: string): Promise<void> {
 
 export async function firstOutboxRow(): Promise<OutboxRow | undefined> {
   const db = await localDb()
-  return db.outbox.orderBy('seq').first()
+  return db.transaction('r', db.meta, db.outbox, async () => {
+    const generation = await checkGeneration(db)
+    const row = await db.outbox.orderBy('seq').first()
+    if (row && (row.generation ?? 0) !== generation)
+      throw new Error(
+        'Outbox belongs to an earlier ledger. Export recovery drafts before proceeding.',
+      )
+    return row
+  })
 }
 
 export async function deleteOutboxRow(seq: number): Promise<void> {
@@ -520,6 +590,24 @@ export async function setFinancialCapability(supported: boolean): Promise<void> 
   await (await localDb()).meta.put({ key: 'financial_version', value: supported ? '1' : '0' })
 }
 
+/**
+ * Everything a waiting command would create. A restore keeps its plans and
+ * debts in lists of its own, and later work can depend on those as well.
+ */
+function pendingRecords({ operation }: FinancialJournal) {
+  const audit = operation.audit ?? []
+  return {
+    operation,
+    goals: [...(operation.goal_events ?? []), ...goalEvents(audit)],
+    schedules: [...(operation.schedule_events ?? []), ...scheduleEvents(audit)],
+    budgetKeys: [
+      operation.budget_event?.key,
+      ...audit.map((a) => (a.details.budget as { key?: string } | undefined)?.key),
+    ],
+    obligationIds: [operation.obligation, ...(operation.obligations ?? [])].map((o) => o?.id),
+  }
+}
+
 export async function applyLocalFinancialOperation(operation: FinancialOperation): Promise<void> {
   const db = await localDb()
   if (!(await financialCapability())) throw new ActionError('financial_upgrade')
@@ -531,6 +619,7 @@ export async function applyLocalFinancialOperation(operation: FinancialOperation
       db.audit,
       db.financialJournal,
       db.outbox,
+      db.meta,
       db.envelopes,
       db.categories,
     ],
@@ -564,21 +653,40 @@ export async function applyLocalFinancialOperation(operation: FinancialOperation
         ].filter(Boolean),
       )
       const dependencies = pending
+        .map(pendingRecords)
         .filter(
           (item) =>
             operation.check ||
-            operation.goal_events?.length ||
-            operation.schedule_events?.length ||
-            (operation.budget_event &&
-              item.operation.budget_event?.key === operation.budget_event.key) ||
+            operation.goal_events?.some(
+              (event) =>
+                item.goals.some((prior) => prior.envelope_id === event.envelope_id) ||
+                item.operation.rows.some(
+                  (row) => row.envelope_id === event.envelope_id && row.amount_centavos > 0,
+                ),
+            ) ||
+            operation.schedule_events?.some(
+              (event) =>
+                item.schedules.some(
+                  (prior) =>
+                    prior.key === event.key ||
+                    ('schedule_id' in event &&
+                      'schedule_id' in prior &&
+                      event.schedule_id === prior.schedule_id) ||
+                    ('occurrence_key' in event && event.occurrence_key === prior.key),
+                ) ||
+                (event.type === 'reservation' &&
+                  (item.operation.rows.some((row) => row.amount_centavos > 0) ||
+                    item.goals.length)),
+            ) ||
+            (operation.budget_event && item.budgetKeys.includes(operation.budget_event.key)) ||
             [
               item.operation.target_group_id,
               item.operation.predecessor?.[0]?.group_id,
-              item.operation.obligation?.id,
+              ...item.obligationIds,
               ...item.operation.rows.flatMap((row) => [row.group_id, row.financial?.obligation_id]),
             ].some((id) => id && targets.has(id)),
         )
-        .map((item) => item.id)
+        .map((item) => item.operation.id)
       validateFinancialOperation(operation, entries, [
         ...obligations,
         ...(operation.obligations ?? []),
@@ -708,6 +816,7 @@ export async function applyLocalFinancialOperation(operation: FinancialOperation
         dependencies,
       })
       await db.outbox.add({
+        generation: await checkGeneration(db),
         created_at: operation.recorded_at,
         attempts: 0,
         last_error: null,
@@ -722,11 +831,14 @@ export async function acceptFinancialOperation(id: string): Promise<void> {
   await (await localDb()).financialJournal.update(id, { status: 'accepted' })
 }
 
-export async function rejectFinancialOperation(id: string): Promise<void> {
+export async function rejectFinancialOperation(
+  id: string,
+  reason = 'Discarded locally',
+): Promise<void> {
   const db = await localDb()
   await db.transaction(
     'rw',
-    [db.entries, db.obligations, db.audit, db.financialJournal, db.meta],
+    [db.entries, db.obligations, db.audit, db.financialJournal, db.meta, db.outbox],
     async () => {
       const all = await db.financialJournal.where('status').equals('pending').toArray()
       const ordered: FinancialJournal[] = [],
@@ -753,11 +865,25 @@ export async function rejectFinancialOperation(id: string): Promise<void> {
         await db.obligations.bulkPut(journal.beforeObligations ?? [])
         await db.audit.bulkPut(journal.beforeAudit ?? [])
         await db.audit.delete(journal.id)
-        await db.financialJournal.update(journal.id, { status: 'conflict' })
+        await db.financialJournal.update(journal.id, { status: 'conflict', rejection: reason })
       }
+      await db.outbox
+        .filter((row) => row.payload.op === 'financial' && seen.has(row.payload.operation.id))
+        .delete()
       if (ordered.length) await db.meta.delete('entriesCursor')
     },
   )
+}
+
+/** Remove rejected drafts that no longer need a review. */
+export async function forgetRejected(ids: string[]): Promise<void> {
+  const db = await localDb()
+  await db.transaction('rw', db.financialJournal, async () => {
+    const drafts = await db.financialJournal.bulkGet(ids)
+    await db.financialJournal.bulkDelete(
+      drafts.filter((item) => item?.status === 'conflict').map((item) => item!.id),
+    )
+  })
 }
 
 export async function mirrorFinancialState(
@@ -804,6 +930,7 @@ export async function mirrorLedgerPull(params: {
       db.categories,
     ],
     async () => {
+      await checkGeneration(db)
       const envReplaced = await mirrorReplaceEnvelopes(params.envelopes)
       const catReplaced = await mirrorReplaceCategories(params.categories)
       await mirrorApplyPulledEntries(params.rows)

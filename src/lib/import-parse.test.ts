@@ -190,12 +190,13 @@ describe('rowsToStatementRows', () => {
     expect(r.rows[0].direction).toBe('credit')
   })
 
-  it('lets a direction column override the sign', () => {
+  it('requires review for sign conflicts', () => {
     const r = rowsToStatementRows(
       [['2026-07-10', 'Refund', '-100', 'Cash In']],
       mapping({ roles: ['date', 'description', 'amount', 'direction'] }),
     )
-    expect(r.rows[0].direction).toBe('credit')
+    expect(r.rows).toHaveLength(0)
+    expect(r.issues[0].reason).toContain('direction')
   })
 
   it('reports bad rows with their row number instead of dropping them', () => {
@@ -251,4 +252,41 @@ describe('parseStatementText end to end', () => {
     const r = parseStatementText(text, { dayFirst: true, assumeDirection: 'debit' })
     expect(r.rows[0].description).toBe('SM, Manila')
   })
+})
+
+it('preserves instants, rejects invalid fields and isolates direction errors', () => {
+  expect(parseStatementDate('2026-12-31T16:30:00Z', true)).toBe('2026-12-31T16:30:00.000Z')
+  expect(parseStatementDate('2027-01-01T00:30:00+08:00', true)).toBe('2026-12-31T16:30:00.000Z')
+  expect(parseStatementDate('2024-02-29 12:30 am', true)).toBe('2024-02-28T16:30:00.000Z')
+  const result = rowsToStatementRows(
+    [
+      ['2026-12-31T15:99', '20', 'debit'],
+      ['2026-12-31', '100', '???'],
+      ['2026-12-31', '20', 'debit'],
+    ],
+    mapping({ roles: ['date', 'amount', 'direction'] }),
+  )
+  expect(result.issues).toHaveLength(2)
+  expect(result.rows).toHaveLength(1)
+})
+
+it('uses the direction a person chose for a row that disagrees with itself', () => {
+  const rows = [
+    ['2026-12-01', '-100', 'Cash In'],
+    ['2026-12-01', '20', '???'],
+    ['2026-12-01', '-5', 'debit'],
+  ]
+  const roles = mapping({ roles: ['date', 'amount', 'direction'] })
+  const first = rowsToStatementRows(rows, roles)
+  expect(first.issues.map((i) => [i.row, i.needsDirection?.amountCentavos])).toEqual([
+    [1, 10000],
+    [2, 2000],
+  ])
+  const chosen = rowsToStatementRows(rows, { ...roles, directions: { 1: 'credit', 2: 'debit' } })
+  expect(chosen.issues).toEqual([])
+  expect(chosen.rows.map((r) => [r.direction, r.amountCentavos])).toEqual([
+    ['credit', 10000],
+    ['debit', 2000],
+    ['debit', 500],
+  ])
 })

@@ -1,3 +1,4 @@
+import { ledgerSession } from './ledger-session'
 // The ONLY module the sync loop talks to Supabase through (ROADMAP 6.4).
 // Push ops mirror the local write semantics exactly; the pull is keyset-
 // paginated on (updated_at, id) so a page boundary inside a burst of rows
@@ -9,6 +10,7 @@ import type { NewEntryRow } from './outbox'
 import type { CategoryRow, EnvelopeRow, PulledCheckIn, StreakSaveRow } from './dexie'
 import {
   acceptFinancialOperation,
+  forgetRejected,
   localDb,
   rejectFinancialOperation,
   setFinancialCapability,
@@ -217,6 +219,40 @@ export async function probeFinancialCapability(): Promise<boolean> {
   return supported
 }
 
+/**
+ * True when the server already holds this exact posting. Two devices can post
+ * the same automatic entry, and only the first one is saved.
+ */
+async function alreadyRecorded(operation: FinancialOperation): Promise<boolean> {
+  if (operation.action !== 'post' || !operation.rows.length) return false
+  const groupIds = [...new Set(operation.rows.map((row) => row.group_id))]
+  const { data, error } = await supabase
+    .from('entries')
+    .select(
+      'id, group_id, kind, envelope_id, category_id, amount_centavos, note, occurred_at, money_type',
+    )
+    .in('group_id', groupIds)
+  if (error) throw new Error(error.message, { cause: error })
+  const saved = new Map((data ?? []).map((row) => [row.id, row]))
+  return (
+    saved.size === operation.rows.length &&
+    operation.rows.every((row) => {
+      const match = saved.get(row.id)
+      return (
+        !!match &&
+        match.group_id === row.group_id &&
+        match.kind === row.kind &&
+        match.envelope_id === row.envelope_id &&
+        match.category_id === row.category_id &&
+        match.amount_centavos === row.amount_centavos &&
+        match.note === row.note &&
+        (match.money_type ?? null) === (row.money_type ?? null) &&
+        Date.parse(match.occurred_at) === Date.parse(row.occurred_at)
+      )
+    })
+  )
+}
+
 export async function pushFinancialOperation(operation: FinancialOperation): Promise<void> {
   const journal = await (await localDb()).financialJournal.get(operation.id)
   if (journal?.status === 'conflict') throw new ActionError('financial_conflict')
@@ -228,7 +264,15 @@ export async function pushFinancialOperation(operation: FinancialOperation): Pro
   if (['PGRST202', '42883', '42703'].includes(error.code ?? ''))
     throw new ActionError('financial_upgrade', { cause: error })
   if (/^(?:22|23)/.test(error.code ?? '') || error.code === 'P0001') {
-    await rejectFinancialOperation(operation.id)
+    const duplicate = await alreadyRecorded(operation)
+    await rejectFinancialOperation(
+      operation.id,
+      'Server rejected this change (' +
+        error.code +
+        '). Review linked activity and the current balances.',
+    )
+    // Nothing is lost here: the next pull brings the saved copy back.
+    if (duplicate) await forgetRejected([operation.id])
     throw new ActionError('financial_conflict', { cause: error })
   }
   throw new Error(error.message, { cause: error })
@@ -342,4 +386,21 @@ export async function pushCheckIns(dayKeys: readonly string[]): Promise<boolean>
     throw new Error(error.message, { cause: error })
   }
   return true
+}
+
+export async function readLedgerGeneration(): Promise<number> {
+  const session = ledgerSession
+  const { data, error } = await supabase.rpc('ledger_generation')
+  if (error)
+    throw new Error('Cannot verify ledger generation. Check connection and server updates.', {
+      cause: error,
+    })
+  if (
+    !session ||
+    session !== ledgerSession ||
+    data?.owner !== session.owner ||
+    !Number.isSafeInteger(data.generation)
+  )
+    throw new Error('Account changed. Refresh before syncing.')
+  return data.generation
 }

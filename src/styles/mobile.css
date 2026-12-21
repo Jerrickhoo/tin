@@ -60,8 +60,10 @@
     border-radius: 8px;
     box-shadow: none;
   }
-  .press {
-    transition: opacity 0.14s ease;
+  @media (prefers-reduced-motion: no-preference) {
+    .press {
+      transition: opacity 0.14s ease;
+    }
   }
   .press:active {
     translate: none;

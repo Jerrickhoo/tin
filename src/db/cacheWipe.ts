@@ -22,6 +22,7 @@ export async function wipeLocalCaches(): Promise<void> {
   // transaction is how logout used to surface a mystery error
   stopSync()
   await settleSync()
+  clearUserScopedLocalKeys()
   await wipeLocalDb()
   // The wipe used to stop at Dexie, and localStorage was quietly outside it.
   // `tin.money-type-snapshot` holds peso figures the user typed about their own
@@ -33,7 +34,6 @@ export async function wipeLocalCaches(): Promise<void> {
   // preference belonging to the device (see lib/texture.ts, which argues that
   // case) and survives logout on purpose; wiping it would reset the screen for
   // whoever set it, to protect nothing.
-  clearUserScopedLocalKeys()
   if ('caches' in globalThis) {
     const keys = await caches.keys()
     await Promise.all(keys.filter((key) => !isAppShellCache(key)).map((key) => caches.delete(key)))

@@ -25,6 +25,7 @@ describe('supabase client bootstrap', () => {
     await import('./supabase')
     expect(clientFactory).toHaveBeenCalledWith('https://example.test', 'test-public-key', {
       global: {
+        fetch: expect.any(Function),
         headers: { 'X-Client-Info': 'tin-ledger/2', 'X-Tin-Goals': '1', 'X-Tin-Schedules': '1' },
       },
     })

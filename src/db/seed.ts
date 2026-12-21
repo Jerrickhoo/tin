@@ -28,11 +28,17 @@ const STARTER_CATEGORIES: Record<string, { name: string; emoji: string }[]> = {
 }
 
 export async function ensureSeeded(userId: string): Promise<void> {
+  // Categories are made last, so finding one means setup finished. They can
+  // only be archived, never deleted, so an empty list means it was cut off.
+  const { count: categoryCount, error: categoryError } = await supabase
+    .from('categories')
+    .select('id', { count: 'exact', head: true })
+  if (categoryError) throw categoryError
+  if ((categoryCount ?? 0) > 0) return
   const { count, error: countError } = await supabase
     .from('envelopes')
     .select('id', { count: 'exact', head: true })
   if (countError) throw countError
-  if ((count ?? 0) > 0) return
 
   const { error: profileError } = await supabase
     .from('profiles')
@@ -40,10 +46,13 @@ export async function ensureSeeded(userId: string): Promise<void> {
   if (profileError) throw profileError
 
   // user_id is never sent from the client — it defaults to auth.uid() (ROADMAP §3)
-  const { error: envError } = await supabase
-    .from('envelopes')
-    .upsert(STARTER_ENVELOPES, { onConflict: 'user_id,name', ignoreDuplicates: true })
-  if (envError) throw envError
+  // Envelopes that already exist are left alone, since they may be renamed.
+  if ((count ?? 0) === 0) {
+    const { error: envError } = await supabase
+      .from('envelopes')
+      .upsert(STARTER_ENVELOPES, { onConflict: 'user_id,name', ignoreDuplicates: true })
+    if (envError) throw envError
+  }
 
   const { data: envs, error: envSelectError } = await supabase.from('envelopes').select('id, name')
   if (envSelectError) throw envSelectError

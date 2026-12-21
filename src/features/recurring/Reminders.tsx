@@ -1,3 +1,4 @@
+import { scheduleFunds } from '../../lib/schedule-operations'
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { useLedger, useToast } from '../../app-context'
@@ -59,6 +60,7 @@ function useReminders() {
     const refresh = () => {
       if (data) setPreferences(readReminderPreferences(data.owner))
     }
+    refresh()
     window.addEventListener('tin-reminders-changed', refresh)
     window.addEventListener('storage', refresh)
     return () => {
@@ -93,6 +95,7 @@ export function ReminderHint() {
     : []
   const amount = sumCentavos(bills.map((i) => i.remaining))
   const reserved = sumCentavos(bills.map((i) => i.reserved))
+  const backed = data ? sumCentavos(bills.map(scheduleFunds(data.rows, data.audit, now).backed)) : 0
   const names = [...new Set(bills.map((i) => i.definition.name))]
   const count = items.filter((r) => preferences?.seen[r.id] !== r.token).length
   return (
@@ -113,7 +116,8 @@ export function ReminderHint() {
           </span>
           <span className="block truncate">{names.join(' · ')}</span>
           <span className="block text-xs text-ink-soft">
-            {formatPHP(reserved)} reserved · {formatPHP(amount - reserved)} unreserved
+            {formatPHP(reserved)} reserved · {formatPHP(backed)} backed ·{' '}
+            {formatPHP(amount - backed)} uncovered
           </span>
         </Link>
       )}
@@ -144,7 +148,7 @@ export function ReminderQueue() {
         Your reminders{items.length ? ' · ' + items.length : ''}
       </summary>
       <p className="text-xs text-ink-soft">
-        Only for you, while Tin is open. Dismiss hides this stage until the due stage or remaining
+        Only for you, while Tin is open. A dismissed reminder can return when the due status or
         amount changes. Snooze hides an item for three Manila days.
       </p>
       <Link
@@ -205,7 +209,7 @@ export function ReminderQueue() {
                 update((p) => ({ ...p, dismissed: { ...p.dismissed, [r.id]: r.token } }))
               }
             >
-              Dismiss this stage
+              Dismiss for now
             </button>
             <button
               className={button}

@@ -92,7 +92,7 @@ it.each([1, 3])(
     legacy.close()
     await openForUser('legacy-owner')
     const db = await localDb()
-    expect(db.verno).toBe(4)
+    expect(db.verno).toBe(5)
     expect(await db.entries.toArray()).toEqual([row])
     expect(await db.categories.toArray()).toEqual([archived])
     expect((await db.meta.get('entriesCursor'))?.value).toBe('2026-10-20T00:00:00.000Z')
@@ -174,5 +174,8 @@ it('preserves pending linked financial commands on reopen and restores their pro
   await clearLocalDataForReset('new-device-owner')
   for (const table of target.tables.filter((t) => t.name !== 'meta'))
     expect(await table.count(), table.name).toBe(0)
-  expect(await target.meta.toArray()).toEqual([{ key: 'owner', value: 'new-device-owner' }])
+  expect(await target.meta.toArray()).toEqual([
+    { key: 'generation', value: '0' },
+    { key: 'owner', value: 'new-device-owner' },
+  ])
 })

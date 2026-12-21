@@ -122,11 +122,7 @@ it('switches months without putting old totals under new labels and scopes futur
   open()
   await screen.findByRole('heading', { name: 'Top categories' })
   fireEvent.click(screen.getByRole('link', { name: 'September' }))
-  expect(
-    screen.getByText(
-      'No actual entries this month. Zero recorded activity does not prove there was no spending.',
-    ),
-  ).toBeTruthy()
+  expect(screen.getByText('No entries recorded for this month.')).toBeTruthy()
   expect(screen.queryByRole('link', { name: /Food \(archived\)/ })).toBeNull()
   fireEvent.change(screen.getByLabelText('Review month'), { target: { value: '2026-12' } })
   expect(screen.getByText(/Future budget context only/)).toBeTruthy()

@@ -1,3 +1,4 @@
+import { personalKey } from '../../lib/local-keys'
 import { SavingsTin, Wordmark } from '../../components/Tin'
 import { SpendingChart } from './SpendingChart'
 import { useSession } from '../auth/useSession'
@@ -24,7 +25,7 @@ import {
 import { readCheckIns } from '../../db/dexie'
 import { readStreakSaves, repairDay, undoRepair } from '../../db/streak'
 import { allowancePerDay, spentTodayByEnvelope } from '../../lib/allowance'
-import { envelopePace, type EnvelopePace } from '../../lib/envelope-month'
+import { envelopePace, paceReasonText, type EnvelopePace } from '../../lib/envelope-month'
 import { daysRemainingInMonth, manilaDayKey, manilaHour, monthLabel } from '../../lib/dates'
 import {
   computeStreak,
@@ -37,6 +38,7 @@ import {
 } from '../../lib/logging-streak'
 import { formatPHP } from '../../lib/money'
 import { DISMISSED_GAP_KEY, OPENING_SKIPPED_KEY } from '../../lib/local-keys'
+import { readPaceChoices, savePaceChoice, showsPace } from '../../lib/pace-preference'
 import { loggedDayCount, shouldOfferOpeningBalances } from '../../lib/onboarding'
 import {
   emptyMoneyTypeTotals,
@@ -56,12 +58,15 @@ import {
   selectedDays,
   type Availability,
 } from '../../lib/budget'
+import { billPaymentChains } from '../../lib/schedules'
 
 interface Card extends Envelope {
   balanceCentavos: number
   availability?: Availability
   spendingDays?: number
   selectedSchedule?: boolean
+  /** the days-left count was typed in, so it does not move with the calendar */
+  manualDays?: boolean
 }
 
 const manilaDate = new Intl.DateTimeFormat('en-PH', {
@@ -91,7 +96,7 @@ const gapDay = new Intl.DateTimeFormat('en-PH', {
  */
 function readDismissedGap(): string | null {
   try {
-    return localStorage.getItem(DISMISSED_GAP_KEY)
+    return localStorage.getItem(personalKey(DISMISSED_GAP_KEY))
   } catch {
     return null
   }
@@ -99,7 +104,7 @@ function readDismissedGap(): string | null {
 
 function writeDismissedGap(dayKey: string): void {
   try {
-    localStorage.setItem(DISMISSED_GAP_KEY, dayKey)
+    localStorage.setItem(personalKey(DISMISSED_GAP_KEY), dayKey)
   } catch {
     /* private mode — the dismissal holds for this session and is forgotten */
   }
@@ -115,7 +120,7 @@ function writeDismissedGap(dayKey: string): void {
  */
 function readOpeningSkipped(): boolean {
   try {
-    return localStorage.getItem(OPENING_SKIPPED_KEY) === '1'
+    return localStorage.getItem(personalKey(OPENING_SKIPPED_KEY)) === '1'
   } catch {
     return false
   }
@@ -123,7 +128,7 @@ function readOpeningSkipped(): boolean {
 
 function writeOpeningSkipped(): void {
   try {
-    localStorage.setItem(OPENING_SKIPPED_KEY, '1')
+    localStorage.setItem(personalKey(OPENING_SKIPPED_KEY), '1')
   } catch {
     /* private mode — the skip holds for this session */
   }
@@ -257,6 +262,7 @@ export function Home() {
               balanceCentavos: balances.get(env.id) ?? 0,
               availability,
               spendingDays: config.days.remaining,
+              manualDays: config.days.override,
               selectedSchedule:
                 !!config.schedule &&
                 (config.schedule.weekdays !== null ||
@@ -283,6 +289,7 @@ export function Home() {
         setSpentToday(spentTodayByEnvelope(posted, todayKey))
         // Fourth use, also free: each envelope's month so far. The wider window
         // is what lets it tell a spending envelope from an untouched one.
+        const billChains = billPaymentChains(budgetAudit)
         setPaces(
           new Map(
             envs.map((env) => [
@@ -293,6 +300,7 @@ export function Home() {
                 balances.get(env.id) ?? 0,
                 todayKey,
                 schedules.get(env.id)!.days,
+                billChains,
               ),
             ]),
           ),
@@ -370,7 +378,7 @@ export function Home() {
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 0)
       recordExport()
-      toast.show('Exported your ledger backup')
+      toast.show('JSON download requested. Check your saved file.')
     } catch (err) {
       toast.show(errorMessage(err, 'export the backup'), 'error')
     } finally {
@@ -568,7 +576,7 @@ export function Home() {
           reachable forever, which is what lets this expire safely: the reason it
           was made permanent in the first place was that closing it left the
           sheet with no door at all. */}
-      {offerOpening && cards && (
+      {offerOpening && cards && !error && (
         <section className="flex items-center justify-between gap-2 border-y border-line">
           <button
             type="button"
@@ -607,8 +615,8 @@ export function Home() {
         <section className="flex items-center justify-between gap-3 text-sm">
           <p className="text-ink-soft">
             {backupReminder.neverExported
-              ? 'No backup yet'
-              : 'Last backup ' + backupReminder.daysSince + ' days ago'}
+              ? 'No JSON download recorded'
+              : 'JSON download requested ' + backupReminder.daysSince + ' days ago'}
           </p>
           <button
             type="button"
@@ -624,7 +632,7 @@ export function Home() {
       {/* Stacked on a phone; side by side on a desktop, where three envelopes
           in a 384px column is a lot of scrolling past a lot of empty room —
           and where seeing all three meters at once is the whole point. */}
-      {cards && (
+      {cards && !error && (
         <>
           <div className="flex items-center justify-between">
             <h2 className="home-section-title text-lg font-semibold">Envelopes</h2>
@@ -639,6 +647,7 @@ export function Home() {
                 card={card}
                 pace={paces.get(card.id) ?? null}
                 daysLeft={daysLeft}
+                todayKey={reportingDay}
                 spentTodayCentavos={spentToday.get(card.id) ?? 0}
                 // "Where did Needs go?" is asked standing right here, and the
                 // answer already exists one screen over. History owns the filter
@@ -651,7 +660,16 @@ export function Home() {
                   addSheet.open({
                     mode: 'transfer',
                     toEnvelopeId: card.id,
-                    amountCentavos: -card.balanceCentavos,
+                    amountCentavos:
+                      card.availability &&
+                      card.availability.shortfall > -card.balanceCentavos &&
+                      window.confirm(
+                        'Cover the full funding gap of ' +
+                          formatPHP(card.availability.shortfall) +
+                          '? Cancel to cover just the negative balance.',
+                      )
+                        ? card.availability.shortfall
+                        : -card.balanceCentavos,
                   })
                 }
               />
@@ -786,8 +804,9 @@ function LoggingStrip({ days, streak }: { days: LoggedDay[]; streak: StreakState
         <p className="text-ink-mute">
           {logged === days.length
             ? `every day this week — ${logged}/${days.length}`
-            : `${logged} of ${days.length} days with entries`}
-          {checkedIn > 0 && ` · ${checkedIn} opened`}
+            : `Logged on ${logged} of ${days.length} days`}
+          {checkedIn > 0 &&
+            ` · Opened Tin without logging on ${checkedIn} ${checkedIn === 1 ? 'day' : 'days'}`}
         </p>
         {/* Hidden at zero. "0 day streak" is a scoreboard reading nil, which is
             the discouraging framing this feature was built to avoid — with no
@@ -1086,12 +1105,6 @@ function AllowanceCard({
 }
 
 /**
- * Envelopes that show a bare bar, with no pace mark and no caption. By name,
- * because envelopes have no type to go on; renaming one brings both back.
- */
-const BARE_BAR = new Set(['wants', 'savings'])
-
-/**
  * One envelope: what is left of this month's money, and whether it will last.
  *
  * The full bar is everything the envelope had to work with this month and the
@@ -1106,6 +1119,7 @@ function EnvelopeCard({
   card,
   pace,
   daysLeft,
+  todayKey,
   spentTodayCentavos,
   onCover,
   onOpenLedger,
@@ -1113,6 +1127,7 @@ function EnvelopeCard({
   card: Card
   pace: EnvelopePace | null
   daysLeft: number
+  todayKey: string
   spentTodayCentavos: number
   onCover: () => void
   onOpenLedger: () => void
@@ -1129,15 +1144,18 @@ function EnvelopeCard({
   const spendable = (pace?.hasSpending ?? false) || card.selectedSchedule === true
   const showRate = perDay > 0 && spendable
   const month = pace !== null && pace.setAsideCentavos > 0 ? pace : null
-  const bare = BARE_BAR.has(card.name.trim().toLowerCase())
+  const [choices, setChoices] = useState(readPaceChoices)
+  const bare = !showsPace(card, choices)
   // No mark on an envelope that is not being spent from (there is nothing to
-  // pace), on a red one (the card already says so), or while part of the balance
-  // is held or reserved — that money would pass for being ahead.
+  // pace), on a red one (the card already says so), while part of the balance is
+  // held or reserved (that money would pass for being ahead), or against a typed
+  // days-left count, which stays put while the calendar it is compared with moves.
   const showPace =
     month !== null &&
     !bare &&
     spendable &&
     !red &&
+    !card.manualDays &&
     !card.availability?.held &&
     !card.availability?.reserved
   const overPace = month ? Math.max(0, month.paceCentavos - month.leftCentavos) : 0
@@ -1220,6 +1238,13 @@ function EnvelopeCard({
           )}
         </p>
       )}
+      {/* Says where the gap came from, so an old big day is not read as
+          overspending now. */}
+      {month && !bare && showPace && overPace > 0 && month.behind && (
+        <p className="mt-1 px-1 text-xs tabular-nums text-ink-soft text-pretty">
+          {paceReasonText(month.behind, todayKey)}
+        </p>
+      )}
 
       {facts.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-y-1 px-1 text-xs tabular-nums text-ink-soft">
@@ -1275,6 +1300,17 @@ function EnvelopeCard({
           >
             Goals
           </Link>
+          <button
+            type="button"
+            aria-pressed={!bare}
+            className="press mt-1 ml-5 min-h-11 text-sm text-accent"
+            onClick={() => {
+              savePaceChoice(card.id, bare)
+              setChoices({ ...choices, [card.id]: bare })
+            }}
+          >
+            {bare ? 'Show pace' : 'Hide pace'}
+          </button>
         </>
       )}
     </article>

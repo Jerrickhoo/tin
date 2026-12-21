@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { LedgerContext } from '../../app-context'
 import { localDb, openForUser, wipeLocalDb } from '../../db/dexie'
+import type { ScheduleEvent } from '../../lib/budget'
+import { auditWithSchedules } from '../../lib/schedule-operations'
+import { occurrenceFor, type ScheduleDefinition } from '../../lib/schedules'
 import { ledgerRow } from '../../lib/test-support/financial-fixtures'
 import { MONEY_TYPE_SNAPSHOT_KEY, OPENING_SKIPPED_KEY } from '../../lib/local-keys'
 import { Home } from './Home'
@@ -90,7 +93,7 @@ it('offers opening balances after a first expense, opens/cancels without money c
   expect(await db.entries.count()).toBe(1)
   expect(await db.outbox.count()).toBe(0)
   fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
-  expect(localStorage.getItem(OPENING_SKIPPED_KEY)).toBeTruthy()
+  expect(localStorage.getItem(OPENING_SKIPPED_KEY + '.home-render')).toBeTruthy()
   view.unmount()
   open()
   await screen.findByRole('button', { name: /Needs: .*show these entries/ })
@@ -226,6 +229,25 @@ it('captions and paces the Needs bar, and leaves the Wants and Savings bars bare
     expect(bare.querySelector('.meter-pace')).toBeNull()
     expect(bare.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(label)
   }
+  // Renaming changes the name and nothing else on any card.
+  const text = async (name: string) => (await card(name)).textContent!.split(name).join('')
+  const before = [await text('Needs'), await text('Wants'), await text('Savings')]
+  await db.envelopes.update('needs', { name: 'Kailangan' })
+  await db.envelopes.update('wants', { name: 'Luho' })
+  await db.envelopes.update('reserve', { name: 'Ipon' })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture' }))
+  expect([await text('Kailangan'), await text('Luho'), await text('Ipon')]).toEqual(before)
+  expect((await card('Kailangan')).querySelector('.meter-pace')).not.toBeNull()
+  expect((await card('Luho')).querySelector('.meter-pace')).toBeNull()
+
+  // A choice belongs to the envelope too, and is remembered.
+  fireEvent.click(screen.getByRole('button', { name: 'Luho details' }))
+  fireEvent.click(within(await card('Luho')).getByRole('button', { name: 'Show pace' }))
+  expect((await card('Luho')).querySelector('.meter-pace')).not.toBeNull()
+  await db.envelopes.update('wants', { name: 'Gusto' })
+  cleanup()
+  open()
+  expect((await card('Gusto')).querySelector('.meter-pace')).not.toBeNull()
 })
 it('says how far over pace an envelope is', async () => {
   const db = await localDb()
@@ -241,6 +263,123 @@ it('says how far over pace an envelope is', async () => {
   open()
   // 6 of 31 days remain after the 25th: ₱600.00 should be left, ₱100.00 is.
   expect(await screen.findByText('₱500.00 over pace')).toBeTruthy()
+  // And says where the gap came from.
+  expect(screen.getByText('Mostly from ₱3,000.00 spent on Oct 19')).toBeTruthy()
+})
+it('does not call a paid scheduled bill overspending', async () => {
+  const db = await localDb()
+  // Schedules name their envelope by uuid, which the shared fixture is not.
+  const envelope = crypto.randomUUID()
+  const schedule = crypto.randomUUID()
+  const chain = crypto.randomUUID()
+  const definition: ScheduleDefinition = {
+    id: crypto.randomUUID(),
+    key: `schedule:${schedule}`,
+    previous_event_id: null,
+    type: 'schedule',
+    schedule_id: schedule,
+    name: 'Rent',
+    kind: 'subscription',
+    envelope_id: envelope,
+    category_id: crypto.randomUUID(),
+    money_type: 'online',
+    start_on: '2026-10-01',
+    day: 1,
+    effective_month: '2026-10',
+    state: 'active',
+    amounts: [300000],
+    fees: [0],
+    purchase_reviewed: false,
+    legacy_template_id: null,
+    cutover_on: null,
+  }
+  const occurrence = { ...occurrenceFor(definition, '2026-10'), id: crypto.randomUUID() }
+  await db.envelopes.clear()
+  await db.envelopes.add({ ...env, id: envelope })
+  await db.entries.bulkAdd([
+    ledgerRow('in', {
+      kind: 'income',
+      envelope_id: envelope,
+      category_id: null,
+      amount_centavos: 610000,
+      occurred_at: '2026-10-01T04:00:00Z',
+    }),
+    ledgerRow(chain, {
+      envelope_id: envelope,
+      amount_centavos: -300000,
+      occurred_at: '2026-10-01T05:00:00Z',
+    }),
+    // 25 days at ₱100.00, the even rate for what the rent left over.
+    ledgerRow('daily', { envelope_id: envelope, amount_centavos: -250000 }),
+  ])
+  const unlinked = open()
+  expect(await screen.findByText('₱580.64 over pace')).toBeTruthy()
+  unlinked.unmount()
+  await db.audit.bulkAdd(
+    auditWithSchedules(
+      [],
+      [
+        definition,
+        occurrence,
+        {
+          id: crypto.randomUUID(),
+          type: 'payment',
+          key: `payment:${chain}`,
+          previous_event_id: null,
+          purchase_chain_id: chain,
+          allocations: [{ occurrence_key: occurrence.key, amount_centavos: 300000 }],
+        },
+      ],
+    ),
+  )
+  open()
+  expect(await screen.findByText('On pace')).toBeTruthy()
+  expect(screen.getByText('₱5,500.00 used of ₱6,100.00')).toBeTruthy()
+})
+it('gives no pace verdict against a typed days-left count', async () => {
+  const db = await localDb()
+  const envelope = crypto.randomUUID()
+  const event: ScheduleEvent = {
+    type: 'schedule',
+    key: `schedule:${envelope}`,
+    previous_event_id: null,
+    envelope_id: envelope,
+    month: '2026-10',
+    weekdays: null,
+    remaining_days: 16,
+    excluded: [],
+    extra: [],
+  }
+  await db.envelopes.clear()
+  await db.envelopes.add({ ...env, id: envelope })
+  await db.entries.bulkAdd([
+    ledgerRow('in', {
+      kind: 'income',
+      envelope_id: envelope,
+      category_id: null,
+      amount_centavos: 310000,
+      occurred_at: '2026-10-01T04:00:00Z',
+    }),
+    ledgerRow('out', { envelope_id: envelope, amount_centavos: -300000 }),
+  ])
+  const counted = open()
+  expect(await screen.findByText('₱500.00 over pace')).toBeTruthy()
+  counted.unmount()
+  const id = crypto.randomUUID()
+  await db.audit.add({
+    id,
+    operation_id: id,
+    group_id: null,
+    action: 'post',
+    recorded_at: '2026-10-16T04:00:00Z',
+    details: { budget: event },
+  })
+  const view = open()
+  // The bar, its caption and the allowance stay; only the comparison goes.
+  expect(await screen.findByText('₱3,000.00 used of ₱3,100.00')).toBeTruthy()
+  expect(screen.getByText('16 days left')).toBeTruthy()
+  expect(screen.queryByText(/pace$/)).toBeNull()
+  expect(view.container.querySelector('.meter-pace')).toBeNull()
 })
 it('inspects spending days and opens only the selected Manila date in History', async () => {
   const db = await localDb()
