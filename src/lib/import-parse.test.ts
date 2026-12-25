@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   detectDelimiter,
   guessRoles,
@@ -17,6 +17,16 @@ const mapping = (over: Partial<ColumnMapping> = {}): ColumnMapping => ({
   dayFirst: true,
   assumeDirection: 'debit',
   ...over,
+})
+
+// A date without a time means noon, except today, when it means right now.
+// So these tests pick their own "today" instead of using the real one.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-08-01T04:00:00Z'))
+})
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('splitLine', () => {
@@ -96,6 +106,13 @@ describe('parseStatementAmount', () => {
 describe('parseStatementDate', () => {
   it('anchors a bare date at NOON Manila, not midnight', () => {
     expect(parseStatementDate('2026-07-10', true)).toBe('2026-07-10T04:00:00.000Z')
+  })
+
+  it('uses the time right now for a statement dated today', () => {
+    // At 9:30 AM noon is still to come, and an entry must not land in the future.
+    vi.setSystemTime(new Date('2026-12-25T01:30:00Z'))
+    expect(parseStatementDate('12/25/2026', true)).toBe('2026-12-25T01:30:00.000Z')
+    expect(parseStatementDate('2026-12-24', true)).toBe('2026-12-24T04:00:00.000Z')
   })
 
   it('honours an explicit time when the statement prints one', () => {
