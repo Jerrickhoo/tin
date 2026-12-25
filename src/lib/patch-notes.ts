@@ -2,6 +2,40 @@ import { PATCH_NOTES_READ_KEY } from './local-keys'
 
 export const PATCH_NOTES = [
   {
+    id: '2026.12.25',
+    date: '2026-12-25',
+    title: 'See where your money went.',
+    summary: 'Insights now starts with graphs, and Settings is a short menu.',
+    action: { to: '/insights', label: 'Open Insights →' },
+    sections: [
+      {
+        kind: 'added',
+        label: 'Spending calendar',
+        items: [
+          'Insights has a new Day by day calendar that shades each day by how much you spent. Tap a day for its total, then tap the total to see its entries.',
+        ],
+      },
+      {
+        kind: 'improved',
+        label: 'Insights & Settings',
+        items: [
+          'The six-month bars are now at the top. Tap one to see that month without leaving Insights.',
+          'Earlier months show the same days in a stronger shade, so a month in progress gets a fair comparison.',
+          'Your biggest categories come first, and one tap shows the rest. Balances and exact figures are folded away below.',
+          'In Settings, balances, appearance, reminders, backup and login each have their own page.',
+        ],
+      },
+      {
+        kind: 'fixed',
+        label: 'Getting around',
+        items: [
+          'Pages open at the top, and Back returns you to where you were.',
+          'Insights and Calendar keep their figures on screen while they refresh.',
+        ],
+      },
+    ],
+  },
+  {
     id: '2026.10.25.p8',
     date: '2026-10-25',
     title: 'Keep unfinished entries safe.',
