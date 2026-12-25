@@ -197,9 +197,12 @@
   flex: none;
   color: var(--color-ink-soft);
 }
-.home-heading {
+.home-heading,
+.below-notice {
   /* The fixed sync notice can wrap on narrow phones. */
   margin-top: max(0px, var(--sticky-top, 0px) - 16px);
+}
+.home-heading {
   border-bottom: 1px solid var(--color-line);
   padding-bottom: 12px;
 }
@@ -294,6 +297,7 @@
 }
 .balance-details summary {
   min-height: 60px;
+  padding-block: 12px;
   list-style: none;
   cursor: pointer;
 }
@@ -394,70 +398,182 @@
 .envelope-card .meter {
   margin-top: 4px;
 }
-.comparison-bars {
-  display: grid;
-  gap: 14px;
-  padding-block: 4px;
-}
-.comparison-track {
-  height: 8px;
-  border-radius: 1px;
-  background: var(--color-line);
-  margin-top: 7px;
-  overflow: hidden;
-}
-.comparison-track > div {
-  height: 100%;
-  border-radius: inherit;
-}
-.category-ring {
-  width: 172px;
-  aspect-ratio: 1;
+/* Insights */
+.month-stepper button {
   display: grid;
   place-items: center;
-  position: relative;
-  margin: 18px auto 24px;
+  width: 44px;
+  height: 44px;
+  color: var(--color-accent);
 }
-.category-ring svg {
-  width: 100%;
+.month-stepper button:disabled {
+  color: var(--color-ink-mute);
+}
+.month-stepper input {
+  position: relative;
+  min-height: 44px;
+  background: transparent;
+  text-align: center;
+}
+/* The whole month name opens the picker, not just the browser's small icon. */
+.month-stepper input::-webkit-calendar-picker-indicator {
   position: absolute;
   inset: 0;
+  width: auto;
+  height: auto;
+  opacity: 0;
+  cursor: pointer;
 }
-.category-ring div {
-  max-width: 116px;
-  overflow-wrap: anywhere;
+.report-amount {
+  font-size: min(3rem, calc(140vw / var(--digits)));
+  font-weight: 600;
+  letter-spacing: -0.05em;
+  line-height: 1.25;
+}
+.report-amount span {
+  font-size: 0.6em;
 }
 .month-bars {
-  display: flex;
-  gap: 1px;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
 }
-.month-bars a {
-  flex: 1;
-  min-width: 0;
-  font-size: 0.8rem;
-  color: var(--color-ink-soft);
-  text-align: center;
+.month-bars button {
   padding-block: 8px;
+  color: var(--color-ink-mute);
+  font-size: 0.8rem;
 }
-.month-column {
+.month-bars button[aria-pressed='true'] {
+  color: var(--color-accent);
+  font-weight: 600;
+  text-decoration: underline 2px;
+  text-underline-offset: 6px;
+}
+.month-plot {
   position: relative;
   display: block;
-  height: 110px;
+  height: 132px;
   margin-bottom: 8px;
-  background: linear-gradient(var(--color-line) 1px, transparent 1px) 0 0 / 100% 50%;
 }
 .month-zero,
-.month-value {
+.month-bar {
   position: absolute;
   display: block;
 }
 .month-zero {
   inset-inline: 0;
   height: 1px;
+  background: var(--color-line);
+}
+.month-bar {
+  left: calc(50% - 12px);
+  width: 24px;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
   background: var(--color-ink-mute);
 }
-.month-value {
-  inset-inline: 23%;
+.month-bar[data-rest='true'] {
+  background: var(--chart-rest);
+}
+/* A thin gap between the two parts, so they never rely on colour alone. */
+.month-bar[data-rest='true'] + .month-bar {
+  box-shadow: 0 0 0 2px var(--color-base);
+}
+.month-bars button[aria-pressed='true'] .month-bar {
+  background: var(--color-accent);
+}
+.chart-track,
+.chart-fill,
+.category-fill {
+  display: block;
+  border-radius: var(--radius-xs);
+}
+.chart-track {
+  grid-column: 1 / -1;
+  height: 8px;
+  background: var(--chart-track);
+}
+.category-fill {
+  height: 100%;
+  background: var(--color-accent);
+}
+.category-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px 10px;
+  align-items: baseline;
+  width: 100%;
+  min-height: 44px;
+  padding-block: 8px;
+  color: var(--color-ink);
+  font-size: 0.9rem;
+  text-align: start;
+}
+.day-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.day-tile {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-mute);
+  font-size: 0.8rem;
+}
+/* An empty outline is a day you spent nothing. No outline is a day still to come. */
+.day-tile[data-level='0'] {
+  box-shadow: inset 0 0 0 1px var(--heat-2);
+}
+[data-level='1'] {
+  --tile: var(--heat-1);
+}
+[data-level='2'] {
+  --tile: var(--heat-2);
+}
+[data-level='3'] {
+  --tile: var(--heat-3);
+}
+[data-level='4'] {
+  --tile: var(--heat-4);
+}
+[data-level='back'] {
+  --tile: var(--heat-back);
+}
+.day-key,
+.day-tile:is([data-level='1'], [data-level='2'], [data-level='back']) {
+  background: var(--tile);
+  color: var(--color-ink);
+}
+.day-tile:is([data-level='3'], [data-level='4']) {
+  background: var(--tile);
+  color: var(--color-on-accent);
+  font-weight: 600;
+}
+.day-tile[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--color-base),
+    0 0 0 4px var(--color-ink);
+}
+.day-key {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-xs);
+}
+.balance-details + .balance-details {
+  border-top: 0;
+  margin-top: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .month-bar,
+  .chart-fill,
+  .category-fill {
+    transition:
+      width 0.2s ease-out,
+      height 0.2s ease-out,
+      bottom 0.2s ease-out,
+      background-color 0.2s ease-out;
+  }
 }
 
 .auth-screen.mx-auto {

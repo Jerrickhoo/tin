@@ -141,7 +141,7 @@ export function summarizeMonth(rows: readonly EntryRow[]): MonthSummary {
 }
 
 /**
- * Shares in basis points that sum to EXACTLY 10000.
+ * Shares that sum to EXACTLY the whole: 10000 basis points, or 100 percent.
  *
  * The inverse direction of `splitByLargestRemainder` (parts → shares rather
  * than total → parts) but the same rule, for the same reason: naive rounding
@@ -151,12 +151,12 @@ export function summarizeMonth(rows: readonly EntryRow[]): MonthSummary {
  * Returns all-zero when the total is zero — the caller renders nothing anyway,
  * and inventing shares for no money would be worse than admitting none exist.
  */
-function sharesBpOf(parts: readonly number[], total: number): number[] {
+function sharesOf(parts: readonly number[], total: number, whole: number): number[] {
   if (total <= 0 || parts.length === 0) return parts.map(() => 0)
 
-  const floors = parts.map((p) => Number((BigInt(p) * 10000n) / BigInt(total)))
-  const rems = parts.map((p) => (BigInt(p) * 10000n) % BigInt(total))
-  let leftover = 10000 - floors.reduce((a, b) => a + b, 0)
+  const floors = parts.map((p) => Number((BigInt(p) * BigInt(whole)) / BigInt(total)))
+  const rems = parts.map((p) => (BigInt(p) * BigInt(whole)) % BigInt(total))
+  let leftover = whole - floors.reduce((a, b) => a + b, 0)
 
   const ranked = parts
     .map((_, i) => i)
@@ -177,6 +177,8 @@ export interface SpendSlice {
   centavos: number
   /** share of the month's TOTAL spending, in basis points; sums to 10000 */
   shareBp: number
+  /** the same share as a whole percent, for reading; the column sums to 100 */
+  percent: number
   /** how many categories this row folds together (0 unless it is the tail) */
   rolledUp: number
 }
@@ -227,15 +229,25 @@ export function spendBreakdown(
   // and hiding it inside a tail row would make it look like a small category.
   const head = ranked.slice(0, topN)
   const tail = ranked.slice(topN)
+  // Rounded before folding, so no percent changes when the list is opened.
+  const percents = sharesOf(
+    [...ranked.map((r) => r.centavos), summary.uncategorizedCentavos],
+    total,
+    100,
+  )
 
-  const rows: { key: string; categoryId: string | null; centavos: number; rolledUp: number }[] =
-    head.map((r) => ({ ...r, rolledUp: 0 }))
+  const rows: Omit<SpendSlice, 'shareBp'>[] = head.map((r, i) => ({
+    ...r,
+    percent: percents[i],
+    rolledUp: 0,
+  }))
 
   if (tail.length > 0) {
     rows.push({
       key: OTHER,
       categoryId: null,
       centavos: tail.reduce((sum, r) => sum + r.centavos, 0),
+      percent: percents.slice(topN, ranked.length).reduce((sum, p) => sum + p, 0),
       rolledUp: tail.length,
     })
   }
@@ -244,13 +256,15 @@ export function spendBreakdown(
       key: UNCATEGORIZED,
       categoryId: null,
       centavos: summary.uncategorizedCentavos,
+      percent: percents[ranked.length],
       rolledUp: 0,
     })
   }
 
-  const shares = sharesBpOf(
+  const shares = sharesOf(
     rows.map((r) => r.centavos),
     total,
+    10000,
   )
   return {
     totalCentavos: total,

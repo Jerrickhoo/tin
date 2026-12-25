@@ -197,6 +197,22 @@
 [data-theme] {
   color-scheme: dark;
   --pixel-shadow: rgb(0 0 0 / 0.55);
+
+  /* Chart shades, mixed from each theme's own colours.
+     npm run check:contrast proves they can be told apart and read. */
+  --heat-1: color-mix(in oklab, var(--color-accent) 16%, var(--color-base));
+  --heat-2: color-mix(in oklab, var(--color-accent) 38%, var(--color-base));
+  --heat-3: color-mix(in oklab, var(--color-accent) 80%, var(--color-base));
+  --heat-4: color-mix(in oklab, var(--color-accent) 100%, var(--color-base));
+  --heat-back: color-mix(in oklab, var(--color-pos) 38%, var(--color-base));
+  --chart-track: color-mix(in oklab, var(--color-accent) 14%, var(--color-base));
+  --chart-rest: color-mix(in oklab, var(--color-ink-mute) 64%, var(--color-base));
+}
+
+/* Light backgrounds need a stronger grey. */
+[data-theme='daylight'],
+[data-theme='neo-pop'] {
+  --chart-rest: color-mix(in oklab, var(--color-ink-mute) 72%, var(--color-base));
 }
 
 [data-theme='plum'] {

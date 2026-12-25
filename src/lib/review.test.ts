@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { actualMonthRows, calendarItems, monthGrid } from './calendar'
-import { comparableReview, currentFunds } from './review'
+import { calendarItems, monthGrid } from './calendar'
+import { comparableReview, currentFunds, reviewWindow, rowsByMonth } from './review'
 import { ledgerRow } from './test-support/financial-fixtures'
 import { summarizeMonth } from './analytics'
 import { totalsFor } from './ledger-filter'
@@ -179,7 +179,7 @@ it('groups split income, preserves corrected identity and separates late refunds
   const items = calendarItems(rows, [], [], now, '2026-10')
   expect(items.filter((i) => i.kind === 'actual')).toHaveLength(3)
   expect(items.find((i) => i.href === `/history?receipt=${chain}`)?.day).toBe('2026-10-01')
-  const summary = summarizeMonth(actualMonthRows(rows, '2026-10', now))
+  const summary = summarizeMonth(rowsByMonth(rows, now).get('2026-10')!)
   expect(summary).toMatchObject({
     spendingCentavos: 7000,
     returnedCentavos: 2000,
@@ -225,17 +225,48 @@ it('does not invent a day for expected allowance or include it in actuals', () =
 })
 it('uses elapsed dates and explicitly marks a shorter leap February', () => {
   const date = new Date('2024-03-30T04:00:00Z')
-  const trend = comparableReview(
+  const rows = rowsByMonth(
     [
       ledgerRow('late', { occurred_at: '2024-01-31T04:00:00Z' }),
       ledgerRow('early', { occurred_at: '2024-01-30T04:00:00Z' }),
     ],
-    '2024-03',
     date,
   )
+  const trend = comparableReview(rows, '2024-03', date)
   expect(trend.at(-2)).toMatchObject({ month: '2024-02', through: 29, shorter: true })
-  expect(trend.find((i) => i.month === '2024-01')?.summary.spendingCentavos).toBe(5000)
-  expect(comparableReview([], '2024-02', date).at(-1)?.through).toBe(29)
+  const january = trend.find((i) => i.month === '2024-01')
+  expect(january?.summary.spendingCentavos).toBe(5000)
+  expect(january?.full.spendingCentavos).toBe(10000)
+  expect(comparableReview(new Map(), '2024-02', date).at(-1)?.through).toBe(29)
+})
+it('says how far the running month has got when you look at a finished one', () => {
+  const rows = rowsByMonth([ledgerRow('late', { occurred_at: '2026-09-30T04:00:00Z' })], now)
+  const [september, october] = comparableReview(rows, '2026-09', now, ['2026-09', '2026-10'])
+  expect(september).toMatchObject({ through: 30, shorter: false })
+  expect(september.summary.spendingCentavos).toBe(5000)
+  expect(october).toMatchObject({ through: 24, shorter: false })
+})
+it('sorts entries by Manila month and leaves out ones that have not happened', () => {
+  const rows = rowsByMonth(
+    [
+      ledgerRow('last minute', { occurred_at: '2026-09-30T15:59:59Z' }),
+      ledgerRow('midnight', { occurred_at: '2026-09-30T16:00:00Z' }),
+      ledgerRow('later today', { occurred_at: '2026-10-24T04:00:01Z' }),
+      ledgerRow('unreadable', { occurred_at: 'not a date' }),
+    ],
+    now,
+  )
+  expect([...rows].map(([month, list]) => [month, list.map((r) => r.id)])).toEqual([
+    ['2026-09', ['last minute']],
+    ['2026-10', ['midnight']],
+  ])
+})
+it('keeps the same six months on the chart until you step outside them', () => {
+  const latest = ['2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10']
+  for (const month of [...latest, '2026-11', '2030-01'])
+    expect(reviewWindow(month, '2026-10')).toEqual(latest)
+  const earlier = ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04']
+  for (const month of earlier) expect(reviewWindow(month, '2026-10')).toEqual(earlier)
 })
 it('reports future holds and reserves once, reducing funded commitments when backing is spent', () => {
   const income = uuid(),

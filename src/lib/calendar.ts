@@ -1,5 +1,5 @@
 import { budgetHeads, validMonth } from './budget'
-import { daysInMonth, manilaDayKey, manilaMonthKey, shiftDayKey, type WeekStart } from './dates'
+import { daysInMonth, manilaDayKey, shiftDayKey, type WeekStart } from './dates'
 import { projectDebts } from './debts'
 import { INTENT_LABELS, intentOf, type LedgerAudit, type Obligation } from './financial'
 import { groupChains, type EntryRow } from './groups'
@@ -156,12 +156,5 @@ export function calendarItems(
     (a, b) =>
       (a.day ?? `${a.month}-99`).localeCompare(b.day ?? `${b.month}-99`) ||
       a.id.localeCompare(b.id),
-  )
-}
-export function actualMonthRows(rows: readonly EntryRow[], month: string, now: Date) {
-  return rows.filter(
-    (r) =>
-      Date.parse(r.occurred_at) <= now.getTime() &&
-      manilaMonthKey(new Date(r.occurred_at)) === month,
   )
 }

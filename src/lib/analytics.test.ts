@@ -134,6 +134,7 @@ describe('spendBreakdown', () => {
       ]),
     )
     expect(b.slices.reduce((sum, s) => sum + s.shareBp, 0)).toBe(10000)
+    expect(b.slices.map((s) => s.percent)).toEqual([34, 33, 33])
   })
 
   it('folds the long tail into one Other row, counting what it hid', () => {
@@ -156,6 +157,15 @@ describe('spendBreakdown', () => {
     expect(uncategorized?.centavos).toBe(5000)
     expect(b.slices.find((s) => s.key === OTHER)?.rolledUp).toBe(2)
     expect(b.slices.reduce((sum, s) => sum + s.shareBp, 0)).toBe(10000)
+  })
+
+  it('never changes a percent when the tail is folded or opened', () => {
+    const amounts = [12346, 11046, 9746, 8446, 7146, 5846, 4546, 3246]
+    const month = summary(amounts.map((centavos, i) => ['cat-' + i, centavos]))
+    const open = spendBreakdown(month, Infinity).slices.map((s) => s.percent)
+    const folded = spendBreakdown(month, 4).slices.map((s) => s.percent)
+    expect(open).toEqual([20, 18, 16, 14, 11, 9, 7, 5])
+    expect(folded).toEqual([20, 18, 16, 14, 11 + 9 + 7 + 5])
   })
 
   it('is empty and safe on a month with no spending', () => {
