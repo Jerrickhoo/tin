@@ -131,7 +131,7 @@ export const PATCH_NOTES = [
     date: '2026-10-21',
     title: 'A fresh look. A clearer ledger.',
     summary: 'More ways to make Tin yours, and better tools for keeping your money honest.',
-    action: { to: '/settings#appearance', label: 'Try a theme →' },
+    action: { to: '/settings/appearance', label: 'Try a theme →' },
     sections: [
       {
         kind: 'added',

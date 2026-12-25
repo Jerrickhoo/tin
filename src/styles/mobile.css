@@ -115,17 +115,6 @@
     border: 2px solid var(--color-base);
     outline: 1px solid var(--color-accent);
   }
-  .settings-links {
-    gap: 0;
-  }
-  .settings-links > .card {
-    min-height: 52px;
-    padding: 12px 0;
-    background: none;
-    border: 0;
-    border-bottom: 1px solid var(--color-line);
-    border-radius: 0;
-  }
   .theme-preview-rail,
   .theme-preview-card,
   .theme-preview-button {

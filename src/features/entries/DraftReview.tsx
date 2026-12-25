@@ -84,12 +84,12 @@ export function DraftReview({
           </button>
         )}
         {path === 'balance' && (
-          <Link className={primary} to="/settings">
+          <Link className={primary} to="/settings/balances">
             Check the balance again in Settings
           </Link>
         )}
         {path === 'restore' && (
-          <Link className={primary} to="/settings">
+          <Link className={primary} to="/settings/data">
             Choose the backup again in Settings
           </Link>
         )}

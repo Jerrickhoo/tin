@@ -62,20 +62,14 @@ const ADD_GRADIENT =
 
 export function NavBar() {
   const { pathname } = useLocation()
-  const activePath = [
-    '/settings',
-    '/envelopes',
-    '/recurring',
-    '/import',
-    '/patch-notes',
-    '/budget',
-    '/goals',
-    '/debts',
-  ].includes(pathname)
-    ? '/settings'
-    : pathname === '/calendar'
-      ? '/insights'
-      : pathname
+  const activePath =
+    ['/envelopes', '/recurring', '/import', '/patch-notes', '/budget', '/goals', '/debts'].includes(
+      pathname,
+    ) || pathname.startsWith('/settings')
+      ? '/settings'
+      : pathname === '/calendar'
+        ? '/insights'
+        : pathname
   const { open } = useAddSheet()
 
   return (

@@ -87,12 +87,12 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
-function open() {
+function open(path = '/settings') {
   render(
-    <MemoryRouter initialEntries={['/settings']}>
+    <MemoryRouter initialEntries={[path]}>
       <ToastContext.Provider value={{ show: m.toast }}>
         <Routes>
-          <Route path="/settings" element={<Settings />} />
+          <Route path="/settings/:page?" element={<Settings />} />
           <Route path="/" element={<p>Fresh Home</p>} />
         </Routes>
       </ToastContext.Provider>
@@ -105,7 +105,7 @@ async function expand() {
   return screen.getByRole('button', { name: 'Erase everything' }) as HTMLButtonElement
 }
 it('gates reset on the exact phrase, shows queue/counts/other-device guidance, and cancels without writes', async () => {
-  open()
+  open('/settings/account')
   const erase = await expand()
   expect(screen.getByText(/2 repayment records and 7 audit events/)).toBeTruthy()
   expect(screen.getByText(/2 writes on this device/)).toBeTruthy()
@@ -132,7 +132,7 @@ it('submits once while busy and returns to fresh Home after a successful reset',
         finish = resolve
       }),
   )
-  open()
+  open('/settings/account')
   const erase = await expand()
   fireEvent.change(screen.getByRole('textbox', { name: 'Type RESET to confirm' }), {
     target: { value: 'RESET' },
@@ -147,7 +147,7 @@ it('submits once while busy and returns to fresh Home after a successful reset',
 })
 it('keeps the reset panel available after failure and reports a readable error', async () => {
   m.reset.mockRejectedValue({ message: 'connection refused', code: '08006' })
-  open()
+  open('/settings/account')
   await expand()
   fireEvent.change(screen.getByRole('textbox', { name: 'Type RESET to confirm' }), {
     target: { value: 'RESET' },
@@ -161,7 +161,7 @@ it('keeps the reset panel available after failure and reports a readable error',
 })
 it('keeps the Settings opening door available when Home has retired its offer', async () => {
   m.opening.mockResolvedValue(true)
-  open()
+  open('/settings/balances')
   await screen.findByText(/Recorded. Add another account or correct a balance/)
   fireEvent.click(screen.getByRole('button', { name: /Opening balances/ }))
   expect(screen.getByRole('dialog').textContent).toBe('Previously recorded')
@@ -187,7 +187,7 @@ it('names a conflicting record without asking for new envelopes', async () => {
     conflicts: ['Entry lunch'],
     exportedAt: '2026-12-01T00:00:00Z',
   })
-  open()
+  open('/settings/data')
   const backup = { app: 'tin', format_version: 1, entries: [] }
   const file = new File([JSON.stringify(backup)], 'backup.json')
   file.text = async () => JSON.stringify(backup)
@@ -197,4 +197,54 @@ it('names a conflicting record without asking for new envelopes', async () => {
   expect(
     (screen.getByRole('button', { name: 'Nothing new to restore' }) as HTMLButtonElement).disabled,
   ).toBe(true)
+})
+
+it('opens as a short menu with current values and no tools expanded', () => {
+  open()
+  expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
+  expect(screen.getByRole('link', { name: /Appearance.*Amber/ }).getAttribute('href')).toBe(
+    '/settings/appearance',
+  )
+  expect(screen.getByRole('link', { name: /Backup & restore.*No download yet/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Reset this account…' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'JSON (ledger)' })).toBeNull()
+})
+it('opens a page from the menu and comes back', async () => {
+  open()
+  fireEvent.click(screen.getByRole('link', { name: /Login & security/ }))
+  expect(screen.getByRole('heading', { name: 'Login & security', level: 1 })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+  expect(screen.getByRole('heading', { name: 'Settings', level: 1 })).toBeTruthy()
+})
+it.each([
+  ['/settings#current-money', 'Balances'],
+  ['/settings#appearance', 'Appearance'],
+  ['/settings#reminder-preferences', 'Reminders & week start'],
+  ['/settings/nothing-here', 'Settings'],
+])('sends %s to %s', async (path, title) => {
+  open(path)
+  expect(await screen.findByRole('heading', { name: title, level: 1 })).toBeTruthy()
+})
+it('remembers a checked backup when moving from Restore to the erase panel', async () => {
+  m.plan.mockResolvedValue({
+    rows: [],
+    voids: [],
+    groupCount: 0,
+    alreadyPresent: 0,
+    newCount: 0,
+    missingEnvelopes: [],
+    missingCategories: [],
+    exportedAt: '2026-12-01T00:00:00Z',
+  })
+  open('/settings/data')
+  const text = JSON.stringify({ app: 'tin', format_version: 1, entries: [] })
+  const file = new File([text], 'backup.json')
+  file.text = async () => text
+  fireEvent.change(screen.getByLabelText('Choose a JSON backup'), { target: { files: [file] } })
+  await screen.findByText('backup.json')
+  fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+  fireEvent.click(screen.getByRole('link', { name: /Login & security/ }))
+  await expand()
+  expect(screen.getByText(/Checked file exported/)).toBeTruthy()
 })

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { PatchNotes } from './PatchNotes'
-import { PatchNotesCard } from './PatchNotesCard'
+import { PatchNotesRow } from './PatchNotesRow'
 import { LATEST_PATCH } from '../../lib/patch-notes'
 import { clearUserScopedLocalKeys, PATCH_NOTES_READ_KEY } from '../../lib/local-keys'
 
@@ -30,7 +30,7 @@ function openSettings() {
   render(
     <MemoryRouter initialEntries={['/settings']}>
       <Routes>
-        <Route path="/settings" element={<PatchNotesCard />} />
+        <Route path="/settings" element={<PatchNotesRow />} />
         <Route path="/patch-notes" element={<PatchNotes />} />
       </Routes>
     </MemoryRouter>,

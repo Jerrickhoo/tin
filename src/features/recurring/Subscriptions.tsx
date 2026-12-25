@@ -382,7 +382,7 @@ export function Subscriptions({
           </section>
         )
       })}
-      <Link to="/settings#reminder-preferences" className="py-2 text-sm text-accent">
+      <Link to="/settings/reminders" className="py-2 text-sm text-accent">
         Reminder preferences ›
       </Link>
     </>

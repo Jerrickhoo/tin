@@ -111,7 +111,7 @@ it('asks whether to add or correct once balances are recorded', async () => {
   expect(await screen.findByText(/Already recorded: Cash ₱2,000\.00/)).toBeTruthy()
   expect(screen.queryByLabelText('Needs Cash')).toBeNull()
   expect(screen.getByRole('link', { name: 'Correct a balance' }).getAttribute('href')).toBe(
-    '/settings#current-money',
+    '/settings/balances#current-money',
   )
   fireEvent.click(screen.getByRole('button', { name: 'Add money I left out' }))
   type('Needs Online', '3000')

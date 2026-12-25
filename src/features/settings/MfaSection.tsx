@@ -83,11 +83,7 @@ export function MfaSection() {
 
   return (
     <section className="card p-4">
-      {/* h3, and styled like every other card heading on the Settings screen:
-          this one was an `h2.font-medium` outlier, which both broke the
-          document outline under the new group headings and made the section
-          look like it belonged to a different app. */}
-      <h3 className="font-display text-[0.6875rem] leading-relaxed">Two-factor authentication</h3>
+      <h2 className="font-display text-[0.6875rem] leading-relaxed">Two-factor authentication</h2>
 
       {view === 'loading' && <p className="mt-1 text-sm text-ink-mute">Checking…</p>}
 
@@ -100,7 +96,7 @@ export function MfaSection() {
             type="button"
             disabled={busy}
             onClick={startEnroll}
-            className="rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent disabled:opacity-50"
+            className="press min-h-11 rounded-xl bg-accent px-4 py-2.5 font-semibold text-on-accent disabled:opacity-50"
           >
             {busy ? 'Starting…' : 'Set up two-factor'}
           </button>

@@ -151,10 +151,7 @@ export function ReminderQueue() {
         Only for you, while Tin is open. A dismissed reminder can return when the due status or
         amount changes. Snooze hides an item for three Manila days.
       </p>
-      <Link
-        to="/settings#reminder-preferences"
-        className="inline-block min-h-11 py-2 text-accent underline"
-      >
+      <Link to="/settings/reminders" className="inline-block min-h-11 py-2 text-accent underline">
         Reminder preferences
       </Link>
       {!items.length && (
@@ -252,30 +249,28 @@ export function ReminderQueue() {
 
 export function ReminderPreferencesPanel() {
   const { preferences, update, error } = useReminders()
-  useReminderAnchor('reminder-preferences', !!preferences)
   if (error) return <p role="alert">{error}</p>
   if (!preferences) return null
   return (
-    <details id="reminder-preferences" className="card px-4 py-2 open:space-y-3">
-      <summary className="min-h-11 py-3 text-sm">
-        Reminders{' '}
-        <span className="float-right text-accent">{preferences.enabled ? 'On' : 'Off'}</span>
-      </summary>
-      <label className="flex min-h-11 items-center gap-2">
-        <input
-          type="checkbox"
-          checked={preferences.enabled}
-          onChange={(e) => update((p) => ({ ...p, enabled: e.target.checked }))}
-        />
-        In-app reminders
-      </label>
-      <p className="text-xs text-ink-soft">
-        Only while Tin is open. Local settings clear on logout.
-      </p>
-      <label className="block text-sm">
+    <section className="card space-y-4 p-4">
+      <div>
+        <label className="flex min-h-11 items-center justify-between gap-3">
+          In-app reminders
+          <input
+            type="checkbox"
+            className="size-5 shrink-0 accent-[var(--color-accent)]"
+            checked={preferences.enabled}
+            onChange={(e) => update((p) => ({ ...p, enabled: e.target.checked }))}
+          />
+        </label>
+        <p className="text-sm text-ink-mute">
+          Only while Tin is open. Reminder choices clear when you log out.
+        </p>
+      </div>
+      <label className="block">
         Remind before due date
         <select
-          className="mt-1 min-h-11 w-full rounded-xl border border-line bg-base p-2"
+          className="mt-1.5 min-h-11 w-full rounded-xl border border-line bg-base px-3"
           value={preferences.daysBefore}
           onChange={(e) => update((p) => ({ ...p, daysBefore: Number(e.target.value) }))}
         >
@@ -288,13 +283,14 @@ export function ReminderPreferencesPanel() {
           ))}
         </select>
       </label>
-      <label className="flex min-h-11 items-center gap-2">
+      <label className="flex min-h-11 items-center justify-between gap-3">
+        Balance check after 30 days (or never checked)
         <input
           type="checkbox"
+          className="size-5 shrink-0 accent-[var(--color-accent)]"
           checked={preferences.balanceChecks}
           onChange={(e) => update((p) => ({ ...p, balanceChecks: e.target.checked }))}
         />
-        Balance check after 30 days (or never checked)
       </label>
       <button
         className={button}
@@ -302,6 +298,6 @@ export function ReminderPreferencesPanel() {
       >
         Reset hidden reminders
       </button>
-    </details>
+    </section>
   )
 }
