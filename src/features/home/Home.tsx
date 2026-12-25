@@ -572,7 +572,7 @@ export function Home() {
       {/* An OFFER, not a permanent fixture. It retires once the ledger has been
           in real use for a few days — by then the envelopes already hold your
           information, and a card headed "START FROM THE TRUTH" is telling you to
-          begin something you plainly have. Settings → Setup keeps the sheet
+          begin something you plainly have. Settings → Balances keeps the sheet
           reachable forever, which is what lets this expire safely: the reason it
           was made permanent in the first place was that closing it left the
           sheet with no door at all. */}
@@ -725,7 +725,7 @@ export function Home() {
               <p className="mt-2 text-xs text-ink-mute">
                 Your saved targets are {formatPHP(Math.abs(moneyDriftCentavos))}{' '}
                 {moneyDriftCentavos > 0 ? 'above' : 'below'} what's actually in the tin —{' '}
-                <Link to="/settings" className="text-accent">
+                <Link to="/settings/balances" className="text-accent">
                   update them
                 </Link>
                 .

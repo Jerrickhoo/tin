@@ -222,11 +222,8 @@ it('suppresses seen hints and persists snooze/dismiss/disable across reopen with
   fireEvent.click(screen.getByRole('button', { name: 'Show again' }))
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss for now' }))
   expect(screen.getByText('No reminders to show.')).toBeDefined()
-  const preferences = screen.getByText('Reminders').closest('details')!
-  expect(preferences.open).toBe(false)
-  fireEvent.click(preferences.querySelector('summary')!)
-  fireEvent.click(screen.getByRole('checkbox', { name: 'In-app reminders' }))
-  expect(preferences.querySelector('summary')?.textContent).toContain('Off')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'In-app reminders', checked: true }))
+  expect(screen.getByRole('checkbox', { name: 'In-app reminders', checked: false })).toBeTruthy()
   expect(await screen.findByText(/Reminders are disabled/)).toBeDefined()
   expect(await readDebtSnapshot()).toEqual(before)
   expect(await db.outbox.count()).toBe(0)

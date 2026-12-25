@@ -98,7 +98,7 @@ export function OpeningBalancesSheet({
         <div className="mt-4 space-y-4 text-sm text-ink-soft">
           <div>
             <Link
-              to="/settings#current-money"
+              to="/settings/balances#current-money"
               onClick={onClose}
               className="block min-h-12 rounded-xl bg-accent px-4 py-3 text-center font-semibold text-on-accent"
             >

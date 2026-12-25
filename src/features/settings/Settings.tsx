@@ -1,6 +1,6 @@
 import { errorMessage, persistedErrorMessage } from '../../lib/errors'
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { ReminderPreferencesPanel } from '../recurring/Reminders'
 import { useLedger, useToast } from '../../app-context'
 import { supabase } from '../../db/supabase'
@@ -57,7 +57,8 @@ import { useAmountField } from '../../components/useAmountField'
 import { useSession } from '../auth/useSession'
 import { MfaSection } from './MfaSection'
 import { AppearanceSection } from './AppearanceSection'
-import { PatchNotesCard } from '../updates/PatchNotesCard'
+import { SettingsMenu, SettingsPage } from './SettingsMenu'
+import { readReminderPreferences } from '../../lib/reminders'
 
 function downloadFile(name: string, content: string, type: string) {
   const url = URL.createObjectURL(new Blob([content], { type }))
@@ -107,64 +108,6 @@ const describeOp = (op: OutboxOp): string => {
 }
 
 /**
- * A titled band of related cards.
- *
- * Settings had grown to nine cards in one flat column, which on a phone is a
- * scroll with no landmarks: "change the split", "download a backup" and "turn
- * off the texture" all arrived as identically-weighted boxes, so finding
- * anything meant reading every heading on the way past. Grouping gives the
- * scroll a shape — and, more usefully, gives the danger zone somewhere to be
- * that is visibly not with the everyday controls.
- */
-function SettingsGroup({
-  title,
-  id,
-  children,
-}: {
-  title: string
-  id?: string
-  children: ReactNode
-}) {
-  return (
-    <section id={id} className="flex scroll-mt-20 flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <h2 className="text-[0.65rem] font-semibold tracking-[0.24em] text-ink-mute uppercase">
-          {title}
-        </h2>
-        {/* the rule carries the eye across the width so the label reads as a
-            band heading rather than another card's title */}
-        <span aria-hidden className="h-px flex-1 bg-line" />
-      </div>
-      {children}
-    </section>
-  )
-}
-
-/**
- * A card that goes somewhere, with the WHOLE card as the target.
- *
- * These used to be a plain card containing a short "Manage envelopes →" text
- * link, which put a ~20 px tap target inside a ~100 px box that looked
- * pressable. On a phone that is a miss waiting to happen, and it is the most
- * common reason to open this screen at all.
- */
-function NavCard({ to, title }: { to: string; title: string }) {
-  return (
-    <Link
-      to={to}
-      className="card card-interactive press flex flex-col p-4 no-underline focus-visible:outline-2"
-    >
-      <span className="flex items-center justify-between gap-2">
-        <h3 className="font-display text-[0.6875rem] leading-relaxed text-ink">{title}</h3>
-        <span aria-hidden className="text-accent">
-          →
-        </span>
-      </span>
-    </Link>
-  )
-}
-
-/**
  * The permanent door to opening balances.
  *
  * Home's card is an offer that expires (lib/onboarding.ts) — it has to, or a
@@ -174,8 +117,7 @@ function NavCard({ to, title }: { to: string; title: string }) {
  * allowed to close itself, the sheet behind it became unreachable from anywhere
  * in the app, and the number the whole ledger is built around went with it.
  *
- * A button rather than a NavCard because the sheet has no route of its own, and
- * shaped like one because it belongs in the same tiled row.
+ * A button because the sheet has no route of its own.
  */
 function OpeningBalancesCard() {
   const { version } = useLedger()
@@ -206,14 +148,7 @@ function OpeningBalancesCard() {
         onClick={() => setOpen(true)}
         className="card card-interactive press flex flex-col p-4 text-left"
       >
-        <span className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-[0.6875rem] leading-relaxed text-ink">
-            Opening balances
-          </h3>
-          <span aria-hidden className="text-accent">
-            →
-          </span>
-        </span>
+        <h2 className="font-display text-[0.6875rem] leading-relaxed text-ink">Opening balances</h2>
         <span className="mt-1 text-sm text-ink-soft">
           {recorded
             ? 'Recorded. Add another account or correct a balance.'
@@ -374,53 +309,54 @@ function MoneyTargetInput({
     },
   })
 
+  const id = useId()
+  const label = getMoneyBucketLabel(bucket)
   const centavos = parseAmountToCentavos(value)
   const delta = centavos === null ? null : liveCentavos - centavos
 
   return (
-    <label className="rounded-2xl border border-line bg-base/50 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[0.65rem] font-semibold tracking-[0.24em] text-ink-mute uppercase">
-          {getMoneyBucketLabel(bucket)}
+    <div>
+      <label htmlFor={id} className="text-sm">
+        {label}
+      </label>
+      <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-line bg-base pl-3 focus-within:border-accent">
+        <span aria-hidden className="text-ink-soft">
+          ₱
         </span>
-        <span className="text-[0.65rem] tracking-[0.24em] text-ink-soft uppercase">
-          live {formatPHP(liveCentavos)}
-        </span>
-      </div>
-      <div className="mt-2 flex items-center gap-2 rounded-xl border border-line/70 bg-base/40 px-2.5 py-2">
-        <span className="text-[0.65rem] tracking-[0.24em] text-ink-soft uppercase">₱</span>
         {/* The phone's own keyboard, like the add sheet — this used to carry
             `inputMode="none"` for a pad that has been removed (§17.9). */}
         <input
+          id={id}
           ref={ref}
           type="text"
           inputMode="decimal"
           enterKeyHint="done"
           autoComplete="off"
-          aria-label={`${getMoneyBucketLabel(bucket)} target in pesos`}
+          aria-label={`${label} target in pesos`}
           value={value}
           onChange={(e) => handleChange(e.target)}
-          className="w-full border-0 bg-transparent p-0 text-lg font-semibold tabular-nums text-ink outline-none"
+          className="min-h-11 w-full min-w-0 border-0 bg-transparent p-0 font-semibold tabular-nums text-ink outline-none!"
           placeholder={AMOUNT_PLACEHOLDER}
         />
-        <button
-          type="button"
-          onClick={onClear}
-          className="text-[0.65rem] font-semibold tracking-[0.24em] text-ink-soft uppercase"
-        >
-          clear
-        </button>
+        {value !== '' && (
+          <button
+            type="button"
+            onClick={onClear}
+            aria-label={`Clear ${label} target`}
+            className="min-h-11 shrink-0 px-3 text-sm text-ink-soft"
+          >
+            Clear
+          </button>
+        )}
       </div>
-      <p className="mt-2 text-xs text-ink-soft">
-        {centavos === null
-          ? 'Using ledger balance.'
-          : delta === 0
-            ? 'Matches ledger balance.'
-            : (delta ?? 0) > 0
-              ? `${formatPHP(delta ?? 0)} below what the ledger says.`
-              : `${formatPHP(Math.abs(delta ?? 0))} above what the ledger says.`}
-      </p>
-    </label>
+      {delta !== null && (
+        <p className="mt-1.5 text-xs text-ink-soft">
+          {delta === 0
+            ? 'Matches your recorded balance.'
+            : `${formatPHP(Math.abs(delta))} ${delta > 0 ? 'below' : 'above'} your recorded balance.`}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -493,11 +429,19 @@ function MoneySummarySection() {
     return (
       <section className="card p-4" role="status">
         {readState === 'loading' ? (
-          'Loading account balances…'
+          <div className="animate-pulse space-y-3 motion-reduce:animate-none">
+            <span className="sr-only">Loading account balances…</span>
+            <div className="h-4 w-24 rounded bg-raised" />
+            <div className="h-9 w-40 rounded bg-raised" />
+            <div className="h-11 rounded bg-raised" />
+            <div className="h-11 rounded bg-raised" />
+          </div>
         ) : (
           <>
-            Account balances unavailable.{' '}
+            <p>Account balances unavailable.</p>
             <button
+              type="button"
+              className="press mt-3 min-h-11 rounded-xl border border-line px-4 text-accent"
               onClick={() => {
                 setReadState('loading')
                 setRetry((n) => n + 1)
@@ -538,68 +482,88 @@ function MoneySummarySection() {
   const targetTotal = (snapshot.online ?? live.online) + (snapshot.reallife ?? live.reallife)
   const totalDelta = liveTotal - (targetTotal + live.untagged)
 
+  const hasTargets = snapshot.online !== null || snapshot.reallife !== null
+
   return (
-    <section id="current-money" className="card p-4">
-      <h3 className="font-display text-[0.6875rem] leading-relaxed">Current money</h3>
-      <button
-        type="button"
-        onClick={() => setChecking(true)}
-        className="press mt-3 rounded border border-line p-3 text-accent"
-      >
-        Check balance
-      </button>
-      {checking && <ReconciliationSheet onClose={() => setChecking(false)} />}
-      <p className="mt-2 text-xs text-ink-mute">
-        Last checked: Cash{' '}
-        {lastChecks.reallife ? manilaDayKey(new Date(lastChecks.reallife)) : 'never'} · Online{' '}
-        {lastChecks.online ? manilaDayKey(new Date(lastChecks.online)) : 'never'}
-      </p>
-      <p className="mt-1 mb-3 text-sm text-ink-soft">Saved targets don’t change your balance.</p>
-      <div className="mb-3 rounded-2xl border border-line/70 bg-base/50 p-3">
-        <p className="text-[0.65rem] font-semibold uppercase tracking-[0.24em] text-ink-mute">
-          Total balance
+    <>
+      <section className="card p-4">
+        <h2 className="text-sm text-ink-soft">Total balance</h2>
+        <p className="mt-1 text-3xl font-semibold text-ink tabular-nums">{formatPHP(liveTotal)}</p>
+        <dl className="mt-4 space-y-3">
+          {(['reallife', 'online'] as const).map((key) => (
+            <div key={key} className="flex items-baseline justify-between gap-3">
+              <dt>
+                {getMoneyBucketLabel(key)}
+                <span className="block text-xs text-ink-mute">
+                  {lastChecks[key]
+                    ? `Last checked ${manilaDayKey(new Date(lastChecks[key]))}`
+                    : 'Never checked'}
+                </span>
+              </dt>
+              <dd className="font-semibold tabular-nums">{formatPHP(live[key])}</dd>
+            </div>
+          ))}
+          {live.untagged !== 0 && (
+            <div className="flex items-baseline justify-between gap-3">
+              <dt>
+                Untagged
+                <span className="block text-xs text-ink-mute">
+                  Entries saved without Cash or Online
+                </span>
+              </dt>
+              <dd className="font-semibold tabular-nums">{formatPHP(live.untagged)}</dd>
+            </div>
+          )}
+        </dl>
+        <button
+          type="button"
+          onClick={() => setChecking(true)}
+          className="press mt-5 min-h-11 w-full rounded-xl bg-accent px-4 py-2.5 font-semibold text-on-accent"
+        >
+          Check balance
+        </button>
+        {checking && <ReconciliationSheet onClose={() => setChecking(false)} />}
+      </section>
+
+      <section className="card p-4">
+        <h2 className="font-display text-[0.6875rem] leading-relaxed">Balance targets</h2>
+        <p className="mt-1 text-sm text-ink-soft">
+          Optional. Saved targets don’t change your balance.
         </p>
-        <p className="mt-1 text-lg font-semibold text-ink tabular-nums">{formatPHP(liveTotal)}</p>
-        <p className="mt-2 text-xs text-ink-soft">
-          {snapshot.online === null && snapshot.reallife === null
-            ? 'No targets set. Showing your recorded balances.'
-            : totalDelta === 0
-              ? 'Your saved targets add up to your current balance.'
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          {(['reallife', 'online'] as const).map((key) => (
+            <MoneyTargetInput
+              key={key}
+              bucket={key}
+              value={inputValues[key]}
+              liveCentavos={live[key]}
+              maxCentavos={maxFor(key)}
+              onChange={(text, centavos) => updateValue(key, text, centavos)}
+              onClear={() => clearValue(key)}
+            />
+          ))}
+        </div>
+        {hasTargets && (
+          <p className="mt-4 text-sm text-ink-soft">
+            {totalDelta === 0
+              ? 'Your targets add up to your current balance.'
               : totalDelta > 0
                 ? `${formatPHP(totalDelta)} of your balance is not covered by these targets.`
                 : `Your targets are ${formatPHP(Math.abs(totalDelta))} more than you actually have.`}
-        </p>
-        {live.untagged !== 0 && (
-          <p className="mt-1.5 text-xs text-ink-mute tabular-nums">
-            {formatPHP(live.untagged)} is untagged — entries saved without a money type. That figure
-            is the ledger's, not a target, so it is not editable here.
           </p>
         )}
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {(['online', 'reallife'] as const).map((key) => (
-          <MoneyTargetInput
-            key={key}
-            bucket={key}
-            value={inputValues[key]}
-            liveCentavos={live[key]}
-            maxCentavos={maxFor(key)}
-            onChange={(text, centavos) => updateValue(key, text, centavos)}
-            onClear={() => clearValue(key)}
-          />
-        ))}
-      </div>
-      <button
-        type="button"
-        onClick={save}
-        disabled={Object.values(inputValues).some(
-          (v) => v.trim() !== '' && parseAmountToCentavos(v) === null,
-        )}
-        className="mt-3 rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent"
-      >
-        Save balance targets
-      </button>
-    </section>
+        <button
+          type="button"
+          onClick={save}
+          disabled={Object.values(inputValues).some(
+            (v) => v.trim() !== '' && parseAmountToCentavos(v) === null,
+          )}
+          className="press mt-4 min-h-11 rounded-xl border border-line px-4 py-2.5 font-semibold text-ink disabled:opacity-50"
+        >
+          Save balance targets
+        </button>
+      </section>
+    </>
   )
 }
 
@@ -682,16 +646,14 @@ function RestoreSection({ onChecked }: { onChecked: (summary: string | null) => 
 
   return (
     <section className="card p-4">
-      <h3 className="font-display text-[0.6875rem] leading-relaxed">Restore from a backup</h3>
+      <h2 className="font-display text-[0.6875rem] leading-relaxed">Restore from a backup</h2>
       <p className="mt-1 mb-3 text-sm text-ink-soft">
-        Read a <code className="text-ink">tin-export-….json</code> back in. Entries, linked
-        financial records, subscriptions, installment plans, budget plans and goals — envelopes,
-        categories and your 70/20/10 split are matched by name, never overwritten. Re-reading the
-        same file changes nothing, so it is safe to retry.
+        You review the file before anything is added. Envelopes, categories and your split are
+        matched by name, never overwritten.
       </p>
 
       {plan === null ? (
-        <label className="press inline-block cursor-pointer rounded-xl border border-line px-3 py-2.5 font-semibold text-ink">
+        <label className="press inline-flex min-h-11 cursor-pointer items-center rounded-xl border border-line px-4 py-2.5 font-semibold text-ink focus-within:border-accent">
           {busy === 'reading' ? 'Reading…' : 'Choose a JSON backup'}
           <input
             ref={fileInput}
@@ -841,9 +803,9 @@ function UnownedRecordsNotice() {
   if (count === 0) return null
   return (
     <section className="card p-4" aria-label="Older records on this device">
-      <h3 className="font-semibold">
+      <h2 className="font-semibold">
         {count} older {count === 1 ? 'record is' : 'records are'} stored on this device
-      </h3>
+      </h2>
       <p className="mt-1 text-sm text-ink-soft">
         An early version of Tin saved them without noting whose they are. They are not in your
         balances and were not sent anywhere. To keep them, do not clear this browser’s data.
@@ -936,18 +898,16 @@ function DangerZone({
 
   return (
     <section className="card border-neg/40 p-4">
-      <h3 className="font-display text-[0.6875rem] leading-relaxed text-neg">Erase everything</h3>
+      <h2 className="font-display text-[0.6875rem] leading-relaxed text-neg">Erase everything</h2>
       <p className="mt-1 text-sm text-ink-soft">
-        Delete every entry, envelope, category, recurring template, subscription, installment plan,
-        budget plan and goal on this account and start over as if it were new. This cannot be undone
-        — not by Tin, and not by anyone else.
+        Delete all your money records and plans, then start over. This cannot be undone.
       </p>
 
       {!open ? (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="press mt-3 rounded-xl border border-neg/50 px-3 py-2.5 text-sm font-semibold text-neg"
+          className="press mt-3 min-h-11 rounded-xl border border-neg/50 px-4 py-2.5 text-sm font-semibold text-neg"
         >
           Reset this account…
         </button>
@@ -964,7 +924,9 @@ function DangerZone({
                 {counts ? `${counts.envelopes} envelopes` : 'your envelopes'} and{' '}
                 {counts ? `${counts.categories} categories` : 'categories'}, back to the starter set
               </li>
-              <li>every recurring template, subscription and installment plan</li>
+              <li>
+                every recurring template, subscription, installment plan, budget plan and goal
+              </li>
               <li>
                 your streak, {counts ? `${counts.checkIns} check-in days` : 'check-in days'} and any
                 repair saves
@@ -1012,7 +974,10 @@ function DangerZone({
             </p>
             <p>
               {checkedFile ??
-                'No compatible file checked in this session. Open your JSON file in Restore to check it.'}
+                'No compatible file checked in this session. Open your JSON file in Restore to check it.'}{' '}
+              <Link to="/settings/data" className="text-accent underline">
+                Go to Restore
+              </Link>
             </p>
             <button
               type="button"
@@ -1073,12 +1038,31 @@ function DangerZone({
   )
 }
 
+const PAGES = {
+  balances: 'Balances',
+  appearance: 'Appearance',
+  reminders: 'Reminders & week start',
+  data: 'Backup & restore',
+  account: 'Login & security',
+} as const
+type Page = keyof typeof PAGES
+
+/** Links saved before each group had its own page. */
+const OLD_LINKS: Record<string, Page> = {
+  '#appearance': 'appearance',
+  '#current-money': 'balances',
+  '#reminder-preferences': 'reminders',
+}
+
+/**
+ * A short menu, and one page for each group of settings.
+ *
+ * All of them share this component, so a backup file checked on the data page
+ * still counts when the erase panel asks for it.
+ */
 export function Settings() {
+  const { page } = useParams()
   const { hash } = useLocation()
-  useEffect(() => {
-    if (hash === '#appearance' || hash === '#current-money')
-      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
-  }, [hash])
   const weekStart = useWeekStart()
   const { session } = useSession()
   const toast = useToast()
@@ -1086,6 +1070,12 @@ export function Settings() {
   const [lastExport, setLastExport] = useState<string | null>(() => getLastExport())
   const [checkedFile, setCheckedFile] = useState<string | null>(null)
   const reminder = exportReminderStatus(lastExport, new Date())
+  const backupText =
+    reminder.daysSince === null
+      ? 'No download yet'
+      : reminder.daysSince === 0
+        ? 'Today'
+        : `${reminder.daysSince} day${reminder.daysSince === 1 ? '' : 's'} ago`
 
   async function exportAs(kind: 'json' | 'csv') {
     setBusy(kind)
@@ -1143,163 +1133,157 @@ export function Settings() {
     }
   }
 
-  return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col gap-7 px-6 py-8 md:max-w-3xl md:px-8 md:py-10">
-      {/* The account identity is a subtitle rather than the card it used to be.
-          It was a whole bordered box holding one line of text nobody came here
-          to read — but it does answer "whose settings are these", which is worth
-          a line at the top and not a card in the middle. */}
-      <header>
-        <h1 className="font-display text-[1rem] text-ink">Settings</h1>
-        <p className="mt-1.5 text-sm text-ink-mute">
-          <span className="text-ink-soft">{session?.user.email}</span>
-        </p>
-      </header>
+  async function exportDrafts() {
+    try {
+      const db = await localDb()
+      const data = await db.transaction('r', db.tables, async () => ({
+        isolated: await db.recovery.toArray(),
+        queue: await db.outbox.toArray(),
+        drafts: await db.financialJournal.where('status').anyOf('pending', 'conflict').toArray(),
+      }))
+      downloadFile('tin-drafts.json', JSON.stringify(data, null, 2), 'application/json')
+    } catch (err) {
+      toast.show(errorMessage(err, 'export drafts'), 'error')
+    }
+  }
 
-      {/* Above every group and outside all of them: it is an alert, not a
-          setting, and it is invisible unless something is actually wrong. */}
-      <StuckWrites />
+  if (!page && OLD_LINKS[hash]) return <Navigate to={`/settings/${OLD_LINKS[hash]}`} replace />
+  if (page && !Object.hasOwn(PAGES, page)) return <Navigate to="/settings" replace />
 
-      {/* Order is by how often you come here for it, with the irreversible
-          things last. Setup is the reason Settings gets opened; the danger zone
-          is the reason it gets opened once. */}
-      <SettingsGroup title="Budget & goals">
-        <div className="settings-links grid gap-2 md:grid-cols-2">
-          <NavCard to="/budget" title="Budget planning" />
-          <NavCard to="/envelopes" title="Envelopes & categories" />
-          <NavCard to="/goals" title="Goals & allocations" />
-          <NavCard to="/recurring" title="Upcoming" />
-        </div>
-      </SettingsGroup>
-      <SettingsGroup title="Appearance" id="appearance">
-        <AppearanceSection />
-      </SettingsGroup>
+  const layout =
+    'mx-auto flex min-h-dvh w-full max-w-sm flex-col px-6 py-8 md:max-w-xl md:px-8 md:py-10'
 
-      <SettingsGroup title="Setup">
-        <ReminderPreferencesPanel />
-        <label className="card block p-4 text-sm">
-          Week starts on
-          <select
-            aria-label="Week starts on"
-            value={weekStart}
-            onChange={(event) => {
-              void saveWeekStart(event.target.value as 'monday' | 'sunday')
-                .then(() => kickSync())
-                .catch((error) => toast.show(errorMessage(error, 'save week preference'), 'error'))
-            }}
-            className="ml-3 rounded border border-line bg-base p-2"
-          >
-            <option value="monday">Monday</option>
-            <option value="sunday">Sunday</option>
-          </select>
-          <span className="mt-2 block text-xs text-ink-mute">Manila time</span>
-        </label>
-        <div className="settings-links grid gap-2 md:grid-cols-2">
-          <OpeningBalancesCard />
-          <NavCard to="/import" title="Import a statement" />
-          <NavCard to="/split" title="70/20/10 guide" />
-        </div>
-      </SettingsGroup>
-
-      <SettingsGroup title="Money on hand">
-        <MoneySummarySection />
-      </SettingsGroup>
-
-      <SettingsGroup title="Your data">
+  if (!page)
+    return (
+      <main className={`${layout} gap-6`}>
+        <header>
+          <h1 className="font-display text-[1rem] text-ink">Settings</h1>
+          <p className="mt-1 text-sm text-ink-mute">{session?.user.email}</p>
+        </header>
+        {/* Alerts, not settings: both stay hidden unless something is wrong. */}
+        <StuckWrites />
         <UnownedRecordsNotice />
-        <section className="card p-4">
-          <h3>Unsent changes and reset recovery</h3>
-          <p>
-            Review work isolated after a reset before entering it again. This private file is for
-            manual recovery only.
-          </p>
-          <button
-            className="underline"
-            onClick={async () => {
-              try {
-                const db = await localDb()
-                const data = await db.transaction('r', db.tables, async () => ({
-                  isolated: await db.recovery.toArray(),
-                  queue: await db.outbox.toArray(),
-                  drafts: await db.financialJournal
-                    .where('status')
-                    .anyOf('pending', 'conflict')
-                    .toArray(),
-                }))
-                downloadFile('tin-drafts.json', JSON.stringify(data, null, 2), 'application/json')
-              } catch (err) {
-                toast.show(errorMessage(err, 'export drafts'), 'error')
-              }
-            }}
-          >
-            Export recovery drafts
-          </button>
-        </section>
-        <section className="card p-4">
-          <h3 className="font-display text-[0.6875rem] leading-relaxed">Export ledger</h3>
-          <p className="mt-1 mb-3 text-sm text-ink-soft">
-            Includes voided entries. No automatic backups.
-          </p>
-          {reminder.due ? (
-            <p className="mb-3 rounded-xl border border-accent/40 bg-raised px-3 py-2 text-sm text-accent">
-              {reminder.message}
-            </p>
-          ) : (
-            <p className="mb-3 text-xs text-ink-mute">{reminder.message}</p>
-          )}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => exportAs('json')}
-              className="press flex-1 rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent disabled:opacity-50"
-            >
-              {busy === 'json' ? 'Exporting…' : 'JSON (ledger)'}
-            </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => exportAs('csv')}
-              className="press flex-1 rounded-xl border border-line px-3 py-2.5 font-semibold text-ink disabled:opacity-50"
-            >
-              {busy === 'csv' ? 'Exporting…' : 'CSV (sheets)'}
-            </button>
-          </div>
-        </section>
-
-        <RestoreSection onChecked={setCheckedFile} />
-      </SettingsGroup>
-
-      <SettingsGroup title="Updates">
-        <PatchNotesCard />
-      </SettingsGroup>
-
-      <SettingsGroup title="Account">
-        <MfaSection />
-
-        <section className="card p-4">
-          <h3 className="font-display text-[0.6875rem] leading-relaxed">Log out</h3>
-          <p className="mt-1 mb-3 text-sm text-ink-soft">
-            Clears this device’s copy of your ledger.
-          </p>
-          <button
-            type="button"
-            onClick={logout}
-            className="press rounded-xl border border-line px-3 py-2.5 text-sm font-semibold text-ink-soft"
-          >
-            Log out
-          </button>
-        </section>
-      </SettingsGroup>
-
-      <SettingsGroup title="Danger zone">
-        <DangerZone
-          onBackup={() => exportAs('json')}
-          backupBusy={busy === 'json'}
-          lastExport={lastExport}
-          checkedFile={checkedFile}
+        <SettingsMenu
+          remindersOn={!session || readReminderPreferences(session.user.id).enabled}
+          backup={{ text: backupText, due: reminder.due }}
         />
-      </SettingsGroup>
+      </main>
+    )
+
+  return (
+    <main className={`${layout} gap-4`}>
+      <SettingsPage title={PAGES[page as Page]}>
+        {page === 'balances' && (
+          <>
+            <div id="current-money" className="flex flex-col gap-4">
+              <MoneySummarySection />
+            </div>
+            <OpeningBalancesCard />
+          </>
+        )}
+
+        {page === 'appearance' && <AppearanceSection />}
+
+        {page === 'reminders' && (
+          <>
+            <ReminderPreferencesPanel />
+            <section className="card p-4">
+              <label className="flex items-center justify-between gap-3">
+                Week starts on
+                <select
+                  aria-label="Week starts on"
+                  value={weekStart}
+                  onChange={(event) => {
+                    void saveWeekStart(event.target.value as 'monday' | 'sunday')
+                      .then(() => kickSync())
+                      .catch((error) =>
+                        toast.show(errorMessage(error, 'save week preference'), 'error'),
+                      )
+                  }}
+                  className="min-h-11 rounded-xl border border-line bg-base px-3"
+                >
+                  <option value="monday">Monday</option>
+                  <option value="sunday">Sunday</option>
+                </select>
+              </label>
+            </section>
+          </>
+        )}
+
+        {page === 'data' && (
+          <>
+            <section className="card p-4">
+              <h2 className="font-display text-[0.6875rem] leading-relaxed">Download a backup</h2>
+              <p className="mt-1 text-sm text-ink-soft">
+                Includes voided entries. Tin makes no automatic backups.
+              </p>
+              <p className={`mt-2 text-sm ${reminder.due ? 'text-accent' : 'text-ink-mute'}`}>
+                {reminder.message}
+              </p>
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => exportAs('json')}
+                  className="press min-h-11 flex-1 rounded-xl bg-accent px-3 py-2.5 font-semibold text-on-accent disabled:opacity-50"
+                >
+                  {busy === 'json' ? 'Exporting…' : 'JSON (ledger)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => exportAs('csv')}
+                  className="press min-h-11 flex-1 rounded-xl border border-line px-3 py-2.5 font-semibold text-ink disabled:opacity-50"
+                >
+                  {busy === 'csv' ? 'Exporting…' : 'CSV (sheets)'}
+                </button>
+              </div>
+            </section>
+
+            <RestoreSection onChecked={setCheckedFile} />
+
+            <section className="card p-4">
+              <h2 className="font-display text-[0.6875rem] leading-relaxed">Unsent changes</h2>
+              <p className="mt-1 mb-3 text-sm text-ink-soft">
+                Save work that never synced or was set aside by a reset, so you can enter it again
+                by hand.
+              </p>
+              <button
+                type="button"
+                onClick={() => void exportDrafts()}
+                className="press min-h-11 rounded-xl border border-line px-4 py-2.5 font-semibold text-ink"
+              >
+                Export recovery drafts
+              </button>
+            </section>
+          </>
+        )}
+
+        {page === 'account' && (
+          <>
+            <MfaSection />
+            <section className="card p-4">
+              <h2 className="font-display text-[0.6875rem] leading-relaxed">Log out</h2>
+              <p className="mt-1 mb-3 text-sm text-ink-soft">
+                Clears this device’s copy of your ledger.
+              </p>
+              <button
+                type="button"
+                onClick={logout}
+                className="press min-h-11 rounded-xl border border-line px-4 py-2.5 font-semibold text-ink"
+              >
+                Log out
+              </button>
+            </section>
+            <DangerZone
+              onBackup={() => exportAs('json')}
+              backupBusy={busy === 'json'}
+              lastExport={lastExport}
+              checkedFile={checkedFile}
+            />
+          </>
+        )}
+      </SettingsPage>
     </main>
   )
 }

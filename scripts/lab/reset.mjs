@@ -97,7 +97,7 @@ const scenarios = {
     )
     const open2 = await tab2.getByRole('dialog').count()
     check('second tab closes its stale form', open2 === 0, `${open2} dialog open`)
-    await b.page.goto(BASE + '/settings')
+    await b.page.goto(BASE + '/settings/data')
     const [file] = await Promise.all([
       b.page.waitForEvent('download'),
       b.page.getByRole('button', { name: 'Export recovery drafts' }).click(),

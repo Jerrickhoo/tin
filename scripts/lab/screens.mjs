@@ -363,6 +363,7 @@ const scenarios = {
     for (const path of [
       '/',
       '/settings',
+      '/settings/balances',
       '/budget',
       '/insights',
       '/goals',
@@ -414,7 +415,10 @@ const scenarios = {
           { amounts: amounts.slice(0, 6) },
         )
         writeFileSync(
-          new URL(`${path.slice(1) || 'home'}-${kind.replace(' ', '-')}.txt`, out),
+          new URL(
+            `${path.slice(1).replaceAll('/', '-') || 'home'}-${kind.replace(' ', '-')}.txt`,
+            out,
+          ),
           `notice: ${said}\namounts: ${amounts}\n${text}`,
         )
         note(
@@ -691,11 +695,13 @@ const scenarios = {
       'Home also calls a canceled download a request',
       /Check your saved file/.test(homeSaid) && !/backed up/i.test(homeSaid),
     )
-    await page.goto(BASE + '/settings')
+    await page.goto(BASE + '/settings/reminders')
     await page.getByLabel('Week starts on').selectOption('sunday')
+    await page.goto(BASE + '/settings/balances')
     const target = page.getByLabel(/target in pesos/).first()
     await target.fill('321')
     await page.getByRole('button', { name: 'Save balance targets' }).click()
+    await page.goto(BASE + '/settings/data')
     const ask = page.waitForEvent('download')
     await page.getByRole('button', { name: 'JSON (ledger)' }).click()
     await (await ask).cancel()
@@ -708,6 +714,7 @@ const scenarios = {
       'a canceled download is only called a request',
       /Check the saved file/.test(said) && !/backed up/i.test(said),
     )
+    await page.goto(BASE + '/settings/account')
     await page.getByRole('button', { name: /Reset this account/ }).click()
     check(
       'reset still asks for a checked file',
@@ -727,20 +734,22 @@ const scenarios = {
     await expire()
     await enter(page, B)
     await page.goto(BASE + '/settings')
-    await page.getByLabel('Week starts on').waitFor()
     await until(
       'B settings settled',
       () => body(page),
-      (t) => /No JSON download recorded/.test(t),
+      (t) => /No download yet/.test(t),
     )
+    await page.goto(BASE + '/settings/reminders')
+    const week = await page.getByLabel('Week starts on').inputValue()
+    await page.goto(BASE + '/settings/balances')
     check(
       'B gets defaults',
-      (await page.getByLabel('Week starts on').inputValue()) === 'monday' &&
+      week === 'monday' &&
         (await page
           .getByLabel(/target in pesos/)
           .first()
           .inputValue()) !== '321',
-      await page.getByLabel('Week starts on').inputValue(),
+      week,
     )
     const during = await mine()
     check(
@@ -758,7 +767,7 @@ const scenarios = {
     await page.locator('#login-password').fill(A.password)
     await page.getByRole('button', { name: 'Log in' }).click()
     await page.getByRole('heading', { name: 'Envelopes', exact: true }).waitFor()
-    await page.goto(BASE + '/settings')
+    await page.goto(BASE + '/settings/reminders')
     await until(
       'A is back',
       () => page.getByLabel('Week starts on').inputValue(),
@@ -767,6 +776,7 @@ const scenarios = {
       () => check('A finds their own settings again', true),
       (e) => check('A finds their own settings again', false, e.message),
     )
+    await page.goto(BASE + '/settings/balances')
     check(
       'A keeps the saved target',
       /^321/.test(
@@ -1248,7 +1258,7 @@ const scenarios = {
         ]),
       saved,
     )
-    await page.goto(BASE + '/settings')
+    await page.goto(BASE + '/settings/balances')
     await page.getByRole('button', { name: /Opening balances/ }).click()
     const ask = await until(
       'choice',
@@ -1261,7 +1271,7 @@ const scenarios = {
     await page.getByRole('dialog').waitFor({ state: 'hidden' })
     check(
       'correcting leads to the balance check',
-      page.url().endsWith('/settings#current-money') &&
+      page.url().endsWith('/settings/balances#current-money') &&
         (await page.locator('#current-money').isVisible()),
       page.url(),
     )

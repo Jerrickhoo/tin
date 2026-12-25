@@ -189,7 +189,7 @@ export function reminderCandidates(
           `balance:${account}`,
           `Check ${account === 'reallife' ? 'Cash' : 'Online'} balance`,
           last ? shiftDayKey(manilaDayKey(new Date(last)), 30) : '2000-01-01',
-          '/settings#current-money',
+          '/settings/balances',
           last ?? 'never',
         )
       }

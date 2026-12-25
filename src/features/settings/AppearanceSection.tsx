@@ -2,21 +2,20 @@ import { useSyncExternalStore } from 'react'
 import { getTexture, setTexture, subscribeTexture } from '../../lib/texture'
 import { getTheme, setTheme, subscribeTheme, THEME_PRESETS } from '../../lib/theme'
 
+/** These themes have no background texture, so there is nothing to reduce. */
+const FLAT_THEMES: string[] = ['amber', 'sea-glass', 'iris', 'port', 'citron']
+
 export function AppearanceSection() {
   const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme)
   const texture = useSyncExternalStore(subscribeTexture, getTexture, getTexture)
 
   return (
-    <section className="card p-4">
+    <>
       <fieldset>
-        <legend className="font-display text-[0.6875rem] leading-relaxed">App theme</legend>
-        <p className="mt-2 text-sm text-ink-soft">Find your colors, or try a whole new look.</p>
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <legend className="mb-3 text-sm text-ink-soft">Pick a theme for this device.</legend>
+        <div className="grid grid-cols-3 gap-x-3 gap-y-4 max-[340px]:grid-cols-2 sm:grid-cols-4">
           {THEME_PRESETS.map((preset) => (
-            <label
-              key={preset.id}
-              className={`theme-option relative min-w-0 cursor-pointer ${preset.id === 'neo-pop' ? 'col-span-2 sm:col-span-3' : ''}`}
-            >
+            <label key={preset.id} className="theme-option relative min-w-0 cursor-pointer">
               <input
                 type="radio"
                 name="color-theme"
@@ -27,14 +26,8 @@ export function AppearanceSection() {
                 aria-label={preset.name}
                 aria-describedby={`theme-${preset.id}-description`}
               />
-              <span
-                className={`theme-option-frame h-full border-2 border-line p-2.5 peer-checked:border-accent peer-checked:bg-accent/5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent ${preset.id === 'neo-pop' ? 'flex items-center gap-4' : 'block'}`}
-              >
-                <span
-                  data-theme={preset.id}
-                  aria-hidden="true"
-                  className={`theme-preview ${preset.id === 'neo-pop' ? 'w-24 shrink-0 sm:w-40' : ''}`}
-                >
+              <span className="theme-option-frame block border-2 border-transparent p-1 peer-checked:border-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">
+                <span data-theme={preset.id} aria-hidden="true" className="theme-preview">
                   <span className="theme-preview-rail">
                     <span />
                     <span />
@@ -49,51 +42,48 @@ export function AppearanceSection() {
                     <span className="theme-preview-button" />
                   </span>
                 </span>
-                <span className={`block min-w-0 ${preset.id === 'neo-pop' ? 'flex-1' : 'mt-2.5'}`}>
-                  <span className="flex items-center justify-between gap-1 text-sm font-semibold text-ink">
-                    {preset.name}
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 16 16"
-                      className={`size-4 shrink-0 text-accent ${theme === preset.id ? '' : 'invisible'}`}
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                    >
-                      <path d="m3 8 3 3 7-7" />
-                    </svg>
-                  </span>
-                  <span
-                    id={`theme-${preset.id}-description`}
-                    className="mt-0.5 block text-xs text-ink-mute"
+              </span>
+              <span className="mt-1.5 flex items-center justify-center gap-1 text-sm text-ink-soft peer-checked:font-semibold peer-checked:text-ink">
+                {preset.name}
+                {theme === preset.id && (
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="size-4 shrink-0 text-accent"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   >
-                    {preset.description}
-                  </span>
-                </span>
+                    <path d="m5 12 5 5 9-10" />
+                  </svg>
+                )}
+              </span>
+              <span id={`theme-${preset.id}-description`} className="sr-only">
+                {preset.description}
               </span>
             </label>
           ))}
         </div>
-        <p className="mt-3 text-xs text-ink-mute">Applies instantly. Remembered on this device.</p>
       </fieldset>
 
-      <label className="mt-5 flex cursor-pointer items-center justify-between gap-3 border-t border-line pt-4">
-        <span>
-          <span className="block text-sm">Reduce texture</span>
-          <span className="mt-0.5 block text-xs text-ink-mute">
-            A flatter look with fewer screen effects.
+      {!FLAT_THEMES.includes(theme) && (
+        <label className="card flex cursor-pointer items-center justify-between gap-3 p-4">
+          <span>
+            Reduce texture
+            <span className="mt-0.5 block text-sm text-ink-mute">
+              A flatter look with fewer screen effects.
+            </span>
           </span>
-        </span>
-        <input
-          type="checkbox"
-          checked={texture === 'reduced'}
-          onChange={(event) => {
-            const next = event.target.checked ? 'reduced' : 'full'
-            setTexture(next)
-          }}
-          className="size-5 shrink-0 accent-[var(--color-accent)]"
-        />
-      </label>
-    </section>
+          <input
+            type="checkbox"
+            checked={texture === 'reduced'}
+            onChange={(event) => setTexture(event.target.checked ? 'reduced' : 'full')}
+            className="size-5 shrink-0 accent-[var(--color-accent)]"
+          />
+        </label>
+      )}
+    </>
   )
 }

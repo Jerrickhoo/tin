@@ -20,6 +20,7 @@ import {
   type Toast,
 } from './app-context'
 import { NavBar } from './components/NavBar'
+import { useScrollMemory } from './components/useScrollMemory'
 import { AddSheet } from './features/entries/AddSheet'
 import { ensureSeeded } from './db/seed'
 import { runCatchUp } from './db/recurring'
@@ -51,6 +52,7 @@ const launchShortcut: AddPrefill | undefined =
 
 export function AppShell() {
   const { session } = useSession()
+  useScrollMemory()
   return <OwnerShell key={session?.user.id} />
 }
 function OwnerShell() {

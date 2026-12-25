@@ -70,7 +70,7 @@ export function appSteps(BASE, backend) {
     await sheet.waitFor({ state: 'hidden' })
   }
   async function clickReset(page, base = BASE) {
-    await page.goto(base + '/settings')
+    await page.goto(base + '/settings/account')
     await page.getByRole('button', { name: /Reset this account/ }).click()
     await page.getByLabel('Type RESET to confirm').fill('RESET')
     await page.getByRole('button', { name: 'Erase everything' }).click()

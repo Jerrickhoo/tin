@@ -42,7 +42,7 @@ export function AppRouter() {
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/import" element={<ImportStatement />} />
             <Route path="/envelopes" element={<Envelopes />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/:page?" element={<Settings />} />
             <Route path="/patch-notes" element={<PatchNotes />} />
             <Route path="/budget" element={<Budget />} />
             <Route path="/goals" element={<Goals />} />

@@ -1,23 +1,60 @@
 import { scheduleFunds } from './schedule-operations'
 import { envelopeAvailability } from './budget'
-import { actualMonthRows } from './calendar'
-import { daysInMonth, manilaDayKey, manilaMonthKey, nextMonthKey, recentMonthKeys } from './dates'
+import {
+  daysInMonth,
+  manilaDayKey,
+  manilaMonthKey,
+  nextMonthKey,
+  prevMonthKey,
+  recentMonthKeys,
+} from './dates'
 import { projectDebts } from './debts'
 import { sumCentavos } from './financial'
 import { entriesThroughDayOfMonth, summarizeMonth } from './analytics'
 import { projectSchedules } from './schedules'
 import type { ReviewSnapshot } from '../db/review'
 
-export function comparableReview(rows: ReviewSnapshot['rows'], month: string, now: Date) {
-  const partial = month === manilaMonthKey(now)
+/** Sorts every entry that has happened into its month, in one pass. */
+export function rowsByMonth(rows: ReviewSnapshot['rows'], now: Date) {
+  const months = new Map<string, ReviewSnapshot['rows']>()
+  for (const row of rows) {
+    const at = new Date(row.occurred_at)
+    if (!(at <= now)) continue
+    const key = manilaMonthKey(at)
+    const list = months.get(key)
+    if (list) list.push(row)
+    else months.set(key, [row])
+  }
+  return months
+}
+
+/** The six months on the chart. They stay put while you pick between them. */
+export function reviewWindow(month: string, current: string): string[] {
+  let months = recentMonthKeys(current, 6)
+  while (month < months[0]) months = recentMonthKeys(prevMonthKey(months[0]), 6)
+  return months
+}
+
+/** While a month is still running, every month is cut to the same dates. */
+export function comparableReview(
+  byMonth: ReturnType<typeof rowsByMonth>,
+  month: string,
+  now: Date,
+  months = recentMonthKeys(month, 6),
+) {
+  const current = manilaMonthKey(now)
   const elapsed = Number(manilaDayKey(now).slice(8))
-  return recentMonthKeys(month, 6).map((key) => {
-    const through = partial ? Math.min(elapsed, daysInMonth(key)) : daysInMonth(key)
+  return months.map((key) => {
+    const days = daysInMonth(key)
+    const through = [month, key].includes(current) ? Math.min(elapsed, days) : days
+    const rows = byMonth.get(key) ?? []
     return {
       month: key,
       through,
-      shorter: partial && through < elapsed,
-      summary: summarizeMonth(entriesThroughDayOfMonth(actualMonthRows(rows, key, now), through)),
+      shorter: month === current && days < elapsed,
+      summary: summarizeMonth(entriesThroughDayOfMonth(rows, through)),
+      /** Every day of the month so far, for showing how it ended. */
+      full: summarizeMonth(rows),
     }
   })
 }
