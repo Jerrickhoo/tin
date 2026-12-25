@@ -1,10 +1,10 @@
 # Tin · Milestone 3 handoff
 
-20 December 2026 · Local work on `revamp`, not released · [Milestones 1 and 2](milestones-1-2-handoff.md)
+20 December 2026 · Live since 21 December 2026 · [Milestones 1 and 2](milestones-1-2-handoff.md)
 
 Milestone 3 is the five findings left over from the repair plan (`Tin-repair-plan.md` in the audit folder): F23, F24, F25, F27 and F29. No document defined it, so this scope is an assumption. F26 was finished in milestone 2.
 
-**There is no new migration.** The server rules needed for F25 were already there. The release blockers from milestones 1 and 2 still apply, including installing 015, 016 and 017 before this client.
+**There is no new migration.** The server rules needed for F25 were already there. This version does need 015, 016 and 017 from milestones 1 and 2. They were installed on production on 21 December 2026, before it went live.
 
 ## What changed
 

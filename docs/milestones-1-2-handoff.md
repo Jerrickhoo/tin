@@ -1,8 +1,8 @@
 # Tin · Milestones 1 and 2 handoff
 
-19 December 2026 · Committed to `revamp`, not released · [Original prompt](milestones-1-2-prompt.md)
+19 December 2026 · Live since 21 December 2026 · [Original prompt](milestones-1-2-prompt.md)
 
-**Both milestones pass their local checks. Neither is ready to release.** Hosted Supabase, an installed app on a phone and a real upgrade from the currently deployed build have not been tested. No shared database was touched, and nothing was deployed.
+**Both milestones are released.** Migrations 015, 016 and 017 were installed on production on 21 December 2026, and `main` was updated right after, in `516de1f`. Most of this page was written before that, as a record of the work and its tests.
 
 ## Where to start
 
@@ -112,19 +112,21 @@ For the independent journal, make a new empty folder with a `lab` subfolder. Cop
 
 ## Before any release
 
-These block a release:
+This was the list before the release on 21 December 2026. No phone test is recorded yet for items 2 and 3.
 
 1. **Hosted Supabase.** Tested on staging on 20 December 2026. See [Staging results](#staging-results). The authenticator code screen was only tested locally.
 2. **The installed app on a real phone.** Only Microsoft Edge on Windows was used.
 3. **Upgrading from the deployed build.** Tested in Microsoft Edge, locally and on staging, with the live version built from `main`. Not yet tested with an installed app on a phone.
-4. **Order.** Install migrations 015, 016 and 017, in that order, before enabling this client. `main` already contains the same 015, so check whether production has it before installing anything.
-5. **A release script for these migrations.** Written, tested locally, and run on staging on 20 December 2026, where it installed all three. It has not been run on production. See [Install the migrations](#install-the-migrations). Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
+4. **Order.** Done on 21 December 2026. Production had none of the three, so 015, 016 and 017 were installed in that order, before this version went live.
+5. **A release script for these migrations.** Written, tested locally, then run on staging on 20 December 2026 and on production on 21 December 2026. It installed all three each time, and its verify step passed. See [Install the migrations](#install-the-migrations). Do not use `supabase db push --include-all`: 005 and 006 were installed by hand and are missing from production's migration history, so it could run them again.
 6. **Merge `main` first.** Done on 20 December 2026, including the Vite 8.3.7 security patch. All checks were rerun on the merged code and passed.
 7. **Authorization.** Staging, migrations and deployment each need a separate go-ahead.
 
 Stop on any money mismatch and keep the ledger, queue and evidence. Do not clear local storage to fix a failed test on a real device. Do not remove generation checks to accommodate old clients.
 
 ## Install the migrations
+
+**Staging and production both have them, so there is nothing left to run.** The steps are kept as a record.
 
 `scripts/release-015-017.mjs` installs whichever of 015, 016 and 017 are missing. Each target needs its own go-ahead. Do staging first, then repeat with `production` in place of `staging`:
 
@@ -143,7 +145,7 @@ node scripts/release-015-017.mjs verify staging
 - Prepare refuses if the history and the database disagree, if there is an unknown table, or if server code was edited by hand. Find out why before going further.
 - Keep the backup. It holds private money data, so never commit or share it. There is no automatic restore: the script only proves that the backup can be restored.
 - Deploy soon after production passes verify, and do not reset an account in between. The old app could not save after a reset until it was refreshed.
-- The local tests use a stand-in for the Supabase tool. The real tool worked on staging. The website check only runs on production.
+- The local tests use a stand-in for the Supabase tool. The real tool worked on staging and production. The website check only runs on production.
 
 ## Staging results
 
